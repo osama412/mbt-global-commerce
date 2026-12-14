@@ -1,0 +1,63 @@
+# Security: sign-in, roles and rate limits
+
+## Who signs in and how
+| Who | How | Notes |
+|---|---|---|
+| People (owner, manager, analyst) | Email + password, optional authenticator code | Session cookie only; the browser script never sees a credential |
+| Service accounts (AI engine, integrations) | `Authorization: Bearer mbt_…` API token | Issued by the owner, shown once, revocable, default expiry 90 days |
+
+Create the first owner with `npm run user:create-owner -- --email … --name …`. Then add everyone else
+under **Users and access** in the dashboard.
+
+## Passwords
+- scrypt (N=2^15, r=8, p=1) with a random salt. The parameters are stored with each hash, so they can be raised later; logins upgrade old hashes.
+- Policy (NIST SP 800-63B): 12–256 characters, not a known-common password, not containing the email name. No composition rules.
+- 5 failed attempts lock the account for 15 minutes. Unknown emails, wrong passwords and locked accounts get the same answer and the same timing.
+
+## Sessions
+- 256-bit random id in a cookie: `__Host-mbt_session`, `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Only its SHA-256 is stored.
+- Ends after 30 minutes idle or 12 hours in total. Sign-out revokes the session server-side.
+- A password change signs out other sessions. A role change or deactivation signs out every session at once.
+
+## Step-up re-authentication
+Approving or rejecting requests, managing users and turning off two-step verification need a password
+(and code) check within the last 10 minutes. The dashboard asks for it in place and then retries the action.
+
+## Two-step verification (TOTP, RFC 6238)
+- Works with any authenticator app. The secret is encrypted at rest with AES-256-GCM, keyed by `MFA_ENCRYPTION_KEY`, which never goes in the database.
+- One step of clock drift is allowed. A code can't be used twice.
+- An owner can turn it off for a user who lost their device.
+
+## Roles
+| Permission | owner | manager | analyst | ai_agent |
+|---|:-:|:-:|:-:|:-:|
+| View products, orders, inventory | ✓ | ✓ | ✓ | ✓ |
+| Finance (costs, profit) | ✓ | | ✓ | |
+| Edit products / inventory | ✓ | ✓ | | |
+| Run AI services | ✓ | ✓ | | |
+| Raise approval requests | ✓ | ✓ | | ✓ |
+| Decide / execute approvals | ✓ | | | |
+| Configure marketplaces, read audit log, manage users | ✓ | | | |
+
+There is always at least one active owner. Owners can't demote or deactivate themselves.
+
+## CSRF
+State-changing requests must be `application/json`. They are refused when `Sec-Fetch-Site` is cross-site
+or same-site, or when `Origin` differs from the host (or from `PUBLIC_ORIGIN` behind a proxy). This applies to sign-in too.
+
+## Rate limits (HTTP 429 with `Retry-After` and `RateLimit-*` headers)
+| Scope | Limit |
+|---|---|
+| Any `/api` request, per IP | 600 / minute |
+| Sign-in, per IP | 20 / 15 minutes |
+| Sign-in, per email | 10 / 15 minutes |
+| Signed-in user | 120 / minute |
+| AI runs, per user | 10 / minute |
+| Approvals, re-auth, account changes, per user | 30 / minute |
+
+Counters are kept in PostgreSQL, so they hold across server processes. Behind a reverse proxy, set
+`TRUST_PROXY=true` so the client IP comes from the proxy's `X-Forwarded-For` entry.
+
+## Audit
+Sign-ins, failures, lockouts, re-authentication, every user and token change, and every approval step go
+into the hash-chained `audit_log`, which the database won't let anyone edit or delete. Secrets are redacted before writing.

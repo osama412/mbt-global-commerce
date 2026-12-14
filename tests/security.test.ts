@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { AuditLog, redact } from "../src/core/audit.js";
+import { MemoryAudit } from "../src/db/memory.js";
 import { ApprovalService } from "../src/core/approvals.js";
-import { TokenRegistry, tokensFromEnv } from "../src/api/auth.js";
 import { LiveModeGuard, LiveModeBlockedError, liveGuardConfigFromEnv } from "../src/marketplaces/live-guard.js";
 import { ShopifyAdapter } from "../src/marketplaces/adapters/shopify.js";
 import { createEbayAdapter } from "../src/marketplaces/adapters/stubs.js";
 import { untrusted, llmFromEnv, OfflineLlm } from "../src/ai/llm.js";
-import { makeApp, TOKENS } from "./api-fixture.js";
+import { makeApp, PASSWORD } from "./api-fixture.js";
 import { AGENT, OWNER } from "./helpers.js";
 
 describe("HTTP security", () => {
   it("sets security headers on every response", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     for (const res of [await call("GET", "/health"), await call("GET", "/"), await call("GET", "/api/me", "owner")]) {
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       expect(res.headers.get("x-frame-options")).toBe("SAMEORIGIN");
@@ -21,7 +21,7 @@ describe("HTTP security", () => {
   });
 
   it("CSP forbids inline scripts and styles and third-party origins", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     const csp = (await call("GET", "/")).headers.get("content-security-policy")!;
     expect(csp).toContain("script-src 'self'");
     expect(csp).toContain("style-src 'self'");
@@ -33,7 +33,7 @@ describe("HTTP security", () => {
     const { loadStaticFiles, createApp } = await import("../src/api/app.js");
     const files = loadStaticFiles();
     expect([...files.keys()]).toContain("dashboard.js");
-    const { app } = makeApp();
+    const { app } = await makeApp();
     for (const path of ["/static/../package.json", "/static/%2e%2e%2f.env", "/static/.env", "/static/dashboard.js/../../.env"]) {
       expect((await app.request(path)).status).toBe(404);
     }
@@ -41,18 +41,18 @@ describe("HTTP security", () => {
   });
 
   it("API responses are not cacheable", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     expect((await call("GET", "/api/me", "owner")).headers.get("cache-control")).toBe("no-store");
   });
 
   it("rejects oversized bodies", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     const res = await call("POST", "/api/ai/support-draft", "owner", JSON.stringify({ ticketId: "1", customerMessage: "x".repeat(70_000) }));
     expect(res.status).toBe(413);
   });
 
   it("validates input and returns structured 400s, never stack traces", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     for (const [path, body] of [
       ["/api/ai/financial-report", { date: "2026-12-14'; DROP TABLE orders;--" }],
       ["/api/ai/support-draft", "not json"],
@@ -68,35 +68,18 @@ describe("HTTP security", () => {
   });
 
   it("query parameters are validated", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     expect((await call("GET", "/api/products?status=hacked", "owner")).status).toBe(400);
     expect((await call("GET", "/api/approvals?status=all", "owner")).status).toBe(400);
   });
 
-  it("never returns tokens or secrets in any response", async () => {
-    const { call } = makeApp();
-    for (const path of ["/api/me", "/api/marketplaces", "/api/audit", "/api/approvals"]) {
+  it("never returns tokens, password hashes or secrets in any response", async () => {
+    const { call, aiToken, cookies } = await makeApp();
+    await call("GET", "/api/me", "owner");
+    for (const path of ["/api/me", "/api/marketplaces", "/api/audit", "/api/approvals", "/api/users"]) {
       const text = await (await call("GET", path, "owner")).text();
-      for (const t of Object.values(TOKENS)) expect(text).not.toContain(t);
+      for (const secret of [aiToken, cookies.owner!, PASSWORD, "scrypt$"]) expect(text).not.toContain(secret);
     }
-  });
-});
-
-describe("authentication tokens", () => {
-  it("rejects short tokens and malformed EXTRA_API_TOKENS", () => {
-    expect(() => new TokenRegistry().add("short", OWNER)).toThrow(/too short/);
-    expect(() => tokensFromEnv({ EXTRA_API_TOKENS: `owner:${"x".repeat(40)}` })).toThrow(/role/);
-    expect(() => tokensFromEnv({ EXTRA_API_TOKENS: `root:${"x".repeat(40)}` })).toThrow(/role/);
-    expect(() => tokensFromEnv({ EXTRA_API_TOKENS: "manager" })).toThrow(/role/);
-  });
-
-  it("resolves the right principal and nothing for near-misses", () => {
-    const reg = tokensFromEnv({ OWNER_API_TOKEN: "k".repeat(40), EXTRA_API_TOKENS: `analyst:${"z".repeat(40)}` });
-    expect(reg.resolve("k".repeat(40))?.role).toBe("owner");
-    expect(reg.resolve("z".repeat(40))?.role).toBe("analyst");
-    expect(reg.resolve("k".repeat(39))).toBeNull();
-    expect(reg.resolve("")).toBeNull();
-    expect(reg.resolve(undefined)).toBeNull();
   });
 });
 
@@ -106,16 +89,16 @@ describe("audit log", () => {
       .toEqual({ apiKey: "[REDACTED]", nested: { accessToken: "[REDACTED]", ok: 1 }, list: [{ password: "[REDACTED]" }] });
   });
 
-  it("detects tampering with history", () => {
-    const log = new AuditLog();
-    log.record("a", "x", "t");
-    log.record("a", "y", "t");
-    expect(log.verify()).toBe(true);
-    const events = log.list() as unknown as Record<string, unknown>[];
-    expect(Object.isFrozen(events[0])).toBe(true);
+  it("detects tampering with history", async () => {
+    const mem = new MemoryAudit();
+    const log = new AuditLog(mem);
+    await log.record("a", "x", "t");
+    await log.record("a", "y", "t");
+    expect(await log.verify()).toBe(true);
+    expect(Object.isFrozen(mem._unsafeEvents()[0])).toBe(true);
     // Splice out an event (simulating deletion) -> chain breaks.
-    (events as unknown[]).splice(0, 1);
-    expect(log.verify()).toBe(false);
+    mem._unsafeEvents().splice(0, 1);
+    expect(await log.verify()).toBe(false);
   });
 });
 
@@ -129,31 +112,31 @@ describe("marketplace live-mode protection", () => {
     expect([...cfg.approvedChannels]).toEqual([]);
   });
 
-  it("guard: without an approval id everything is a dry run", () => {
+  it("guard: without an approval id everything is a dry run", async () => {
     const g = new LiveModeGuard({ liveModeEnabled: true, approvedChannels: new Set(["shopify"]) }, new ApprovalService(), OWNER);
-    expect(g.authorize("shopify", "publish_listing", listing)).toBe("dry_run");
+    expect(await g.authorize("shopify", "publish_listing", listing)).toBe("dry_run");
   });
 
-  it("guard: blocks when live mode is off or the channel is unapproved, without consuming the approval", () => {
+  it("guard: blocks when live mode is off or the channel is unapproved, without consuming the approval", async () => {
     const approvals = new ApprovalService();
-    const r = approvals.request(AGENT, { action: "publish_listing", summary: "x", payload: listing, rationale: "x" });
-    approvals.approve(OWNER, r.id);
+    const r = await approvals.request(AGENT, { action: "publish_listing", summary: "x", payload: listing, rationale: "x" });
+    await approvals.approve(OWNER, r.id);
     const off = new LiveModeGuard({ liveModeEnabled: false, approvedChannels: new Set(["shopify"]) }, approvals, OWNER);
-    expect(() => off.authorize("shopify", "publish_listing", listing, r.id)).toThrow(LiveModeBlockedError);
+    await expect(off.authorize("shopify", "publish_listing", listing, r.id)).rejects.toThrow(LiveModeBlockedError);
     const amazon = new LiveModeGuard({ liveModeEnabled: true, approvedChannels: new Set(["shopify"]) }, approvals, OWNER);
-    expect(() => amazon.authorize("amazon", "publish_listing", listing, r.id)).toThrow(/amazon/);
-    expect(approvals.get(r.id)!.status).toBe("approved");
+    await expect(amazon.authorize("amazon", "publish_listing", listing, r.id)).rejects.toThrow(/amazon/);
+    expect((await approvals.get(r.id))!.status).toBe("approved");
   });
 
-  it("guard: live only with every condition met, and only once per approval", () => {
+  it("guard: live only with every condition met, and only once per approval", async () => {
     const approvals = new ApprovalService();
     const g = new LiveModeGuard({ liveModeEnabled: true, approvedChannels: new Set(["shopify"]) }, approvals, OWNER);
-    const r = approvals.request(AGENT, { action: "publish_listing", summary: "x", payload: listing, rationale: "x" });
-    expect(() => g.authorize("shopify", "publish_listing", listing, r.id)).toThrow(/pending/);
-    approvals.approve(OWNER, r.id);
-    expect(() => g.authorize("shopify", "publish_listing", { ...listing, priceCents: 1 }, r.id)).toThrow(/differs/);
-    expect(g.authorize("shopify", "publish_listing", listing, r.id)).toBe("live");
-    expect(() => g.authorize("shopify", "publish_listing", listing, r.id)).toThrow(/already used/);
+    const r = await approvals.request(AGENT, { action: "publish_listing", summary: "x", payload: listing, rationale: "x" });
+    await expect(g.authorize("shopify", "publish_listing", listing, r.id)).rejects.toThrow(/pending/);
+    await approvals.approve(OWNER, r.id);
+    await expect(g.authorize("shopify", "publish_listing", { ...listing, priceCents: 1 }, r.id)).rejects.toThrow(/differs/);
+    expect(await g.authorize("shopify", "publish_listing", listing, r.id)).toBe("live");
+    await expect(g.authorize("shopify", "publish_listing", listing, r.id)).rejects.toThrow(/already used/);
   });
 
   it("adapters: writes are dry-run and live requests are refused in this build", async () => {

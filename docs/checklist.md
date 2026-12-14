@@ -25,12 +25,18 @@ Legend: ✅ done and tested · 🟡 built, not yet connected to a real service �
 - ✅ Clickable website prototype (`prototype/`)
 - ✅ 133 automated tests: product data, inventory, profit, order sync, access control, approvals, security, AI, schema
 
-## Stage 2: Persistence and hosting (next)
-- ⬜ Postgres repository implementing the `Store` interface; run migrations; swap out the in-memory store
-- ⬜ Persist approvals + audit log in Postgres (schema already exists)
-- ⬜ Per-user tokens in `users.token_hash`; token rotation; optional SSO for the owner
-- ⬜ Rate limiting on the API; structured logging without PII
-- 🔒 Choose hosting for the private API/dashboard (no public exposure; VPN or SSO in front)
+## Stage 2: Persistence, authentication and access control
+- ✅ PostgreSQL repositories for catalog, stock, orders, approvals, audit log, users, sessions, tokens, rate limits
+- ✅ Migration runner (`npm run db:migrate`), transactional and lock-protected; migration 002
+- ✅ Contract tests: in-memory and PostgreSQL repositories agree to the cent
+- ✅ Email + password sign-in (scrypt), server-side sessions (HttpOnly, Secure, SameSite=Strict), idle and absolute expiry
+- ✅ Account lockout, no user enumeration, optional TOTP two-step verification (secrets encrypted at rest)
+- ✅ Step-up re-authentication for approvals and user management
+- ✅ Owner user management: invite, change role, deactivate, reset password, sign out everywhere, service-account API tokens
+- ✅ CSRF protection (same-origin JSON only), dashboard rate limits (per IP, per email, per user, AI, sensitive)
+- ⬜ Structured logging without PII; log shipping
+- ⬜ Password reset by email (needs an email provider: paid service, needs approval)
+- 🔒 Choose hosting for the private API/dashboard (no public exposure; VPN or SSO in front) and a managed PostgreSQL
 
 ## Stage 3: Shopify development store
 - 🔒 Create a Shopify **development** store (free, no live checkout)

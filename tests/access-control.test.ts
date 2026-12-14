@@ -34,16 +34,18 @@ describe("API access control", () => {
   ];
 
   it.each(routes)("%s %s requires authentication", async (method, path) => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     const res = await call(method, path);
     expect(res.status).toBe(401);
-    expect(res.headers.get("www-authenticate")).toBe("Bearer");
   });
 
   it("rejects wrong, malformed and non-bearer credentials", async () => {
-    const { call } = makeApp();
-    for (const h of ["Bearer wrong-token-wrong-token-wrong-token", "Basic b3duZXI6cGFzcw==", "Bearer", `bearer${"o".repeat(40)}`, ""]) {
+    const { call, aiToken } = await makeApp();
+    for (const h of ["Bearer wrong-token-wrong-token-wrong-token", "Basic b3duZXI6cGFzcw==", "Bearer", `bearer${aiToken}`, `Bearer ${aiToken}x`, ""]) {
       expect((await call("GET", "/api/me", undefined, undefined, { Authorization: h })).status).toBe(401);
+    }
+    for (const cookie of ["__Host-mbt_session=forged-forged-forged-forged-forged-forged", "mbt_session=x", "__Host-mbt_session="]) {
+      expect((await call("GET", "/api/me", undefined, undefined, { Cookie: cookie })).status).toBe(401);
     }
   });
 
@@ -61,12 +63,12 @@ describe("API access control", () => {
     ["analyst", "GET", "/api/approvals", 200],
   ];
   it.each(expectations)("%s %s %s -> %i", async (role, method, path, status) => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     expect((await call(method, path, role as never)).status).toBe(status);
   });
 
   it("cost data is hidden from roles without finance:read", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     const mgr = await (await call("GET", "/api/products", "manager")).json();
     expect(mgr.items[0]).not.toHaveProperty("landedCostCents");
     expect(mgr.items[0]).not.toHaveProperty("purchaseCostCents");
@@ -76,17 +78,17 @@ describe("API access control", () => {
   });
 
   it("the daily financial report needs finance:read even with ai:run", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     expect((await call("POST", "/api/ai/financial-report", "manager", { date: "2026-12-14" })).status).toBe(403);
     expect((await call("POST", "/api/ai/financial-report", "owner", { date: "2026-12-14" })).status).toBe(200);
   });
 
   it("only the owner can approve via the API; AI-run jobs act as the AI agent, not the caller", async () => {
-    const { call, approvals } = makeApp();
+    const { call, approvals } = await makeApp();
     const run = await (await call("POST", "/api/ai/inventory-monitor", "manager")).json();
     expect(run.approvalsRequested.length).toBeGreaterThan(0);
     const id = run.approvalsRequested[0].id;
-    expect(approvals.get(id)!.requestedBy).toBe("ai-operations-engine");
+    expect((await approvals.get(id))!.requestedBy).toBe(AGENT.id);
     expect((await call("POST", `/api/approvals/${id}/approve`, "manager", {})).status).toBe(403);
     expect((await call("POST", `/api/approvals/${id}/approve`, "ai_agent", {})).status).toBe(403);
     const ok = await call("POST", `/api/approvals/${id}/approve`, "owner", { note: "approved" });
@@ -96,7 +98,7 @@ describe("API access control", () => {
   });
 
   it("products cannot be created active through the API", async () => {
-    const { call } = makeApp();
+    const { call } = await makeApp();
     const body = { sku: "MBT-NEW-0001", title: "New Piece", category: "Watches", supplier: "Demo", purchaseCostCents: 100, landedCostCents: 100, sellingPriceCents: 500, shippingCostCents: 0, channelFees: [{ channel: "shopify", feeRateBps: 290, fixedFeeCents: 30 }], availableInventory: 1, fulfillmentMethod: "merchant", status: "active" };
     expect((await call("POST", "/api/products", "manager", body)).status).toBe(403);
     expect((await call("POST", "/api/products", "manager", { ...body, status: "draft" })).status).toBe(201);

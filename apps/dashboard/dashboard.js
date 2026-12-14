@@ -6,15 +6,55 @@
   const pct = (bps) => bps == null ? "–" : `${(bps / 100).toFixed(1)}%`;
   const label = (s) => esc(String(s).replace(/_/g, " "));
   const status = (s) => `<span class="status status--${esc(s)}">${label(s)}</span>`;
-  let token = sessionStorage.getItem("mbt-token");
   let me = null;
+  let reauthPending = null;
 
-  async function api(path, opts = {}) {
-    const res = await fetch(path, { ...opts, headers: { Authorization: `Bearer ${token}`, ...(opts.body ? { "Content-Type": "application/json" } : {}) } });
-    if (res.status === 401) { logout(); throw new Error("Session expired"); }
+  // Sessions use an HttpOnly cookie set by the server; this script never sees or stores a credential.
+  async function api(path, opts = {}, retried = false) {
+    const method = opts.method ?? "GET";
+    const res = await fetch(path, {
+      method, credentials: "same-origin",
+      headers: method === "GET" ? {} : { "Content-Type": "application/json" },
+      ...(method === "GET" ? {} : { body: opts.body ?? "{}" }),
+    });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(body.message || body.error || `HTTP ${res.status}`), { status: res.status, body });
+    if (res.status === 401 && body.error === "reauth_required" && !retried) { await reauthenticate(); return api(path, opts, true); }
+    if (res.status === 401 && body.error === "unauthorized") { showLogin(); throw Object.assign(new Error("Please sign in again."), { status: 401 }); }
+    if (res.status === 429) throw Object.assign(new Error(`Too many requests. Try again in ${body.retryAfterSeconds ?? 60} seconds.`), { status: 429 });
+    if (!res.ok) throw Object.assign(new Error(body.message || body.issues?.[0]?.message || body.error || `HTTP ${res.status}`), { status: res.status, body });
     return body;
+  }
+
+  /** Step-up: ask for the password (and code) again, then let the caller retry. */
+  function reauthenticate() {
+    if (reauthPending) return reauthPending;
+    const dlg = $("#reauth");
+    $("#reauthTotpRow").hidden = !me?.mfaEnabled;
+    $("#reauthError").hidden = true;
+    $("#reauthPassword").value = ""; $("#reauthTotp").value = "";
+    reauthPending = new Promise((resolve, reject) => {
+      const cleanup = () => {
+        $("#reauthForm").removeEventListener("submit", onSubmit);
+        $("#reauthCancel").removeEventListener("click", onCancel);
+        dlg.removeEventListener("cancel", onCancel);
+        reauthPending = null;
+      };
+      const onSubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const totp = $("#reauthTotp").value.trim();
+          await api("/api/auth/reauth", { method: "POST", body: JSON.stringify({ password: $("#reauthPassword").value, ...(me?.mfaEnabled && totp ? { totp } : {}) }) }, true);
+          cleanup(); dlg.close(); resolve();
+        } catch (err) { $("#reauthError").textContent = err.message; $("#reauthError").hidden = false; }
+      };
+      const onCancel = (e) => { e?.preventDefault?.(); cleanup(); dlg.close(); reject(new Error("Not confirmed. Nothing was changed.")); };
+      $("#reauthForm").addEventListener("submit", onSubmit);
+      $("#reauthCancel").addEventListener("click", onCancel);
+      dlg.addEventListener("cancel", onCancel);
+      dlg.showModal();
+      $("#reauthPassword").focus();
+    });
+    return reauthPending;
   }
   const forbidden = (what) => `<p class="empty">Your role (${esc(me.role)}) does not have access to ${esc(what)}.</p>`;
 
@@ -134,6 +174,53 @@
         ${pending.map(card).join("") || `<p class="empty">Nothing is waiting. Run an AI monitor to generate recommendations.</p>`}
         ${rest.length ? `<h2>History</h2>${rest.map(card).join("")}` : ""}`;
     },
+    async users() {
+      const { items } = await api("/api/users");
+      const people = items.filter((u) => !u.isServiceAccount);
+      const services = items.filter((u) => u.isServiceAccount);
+      const roleSelect = (u) => `<select class="mbt-input inline-select" aria-label="Role for ${esc(u.displayName)}" data-role-for="${esc(u.id)}" ${u.id === me.id ? "disabled" : ""}>${["owner", "manager", "analyst"].map((r) => `<option value="${r}" ${r === u.role ? "selected" : ""}>${r}</option>`).join("")}</select>`;
+      const btn = (action, id, text) => `<button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-user-action="${action}" data-id="${esc(id)}">${text}</button>`;
+      return `<p class="mbt-eyebrow">Users and access</p><h1>Users and access</h1>
+        <div class="panel"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>2-step</th><th>Last sign-in</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+        ${people.map((u) => `<tr><td>${esc(u.displayName)}${u.id === me.id ? " (you)" : ""}</td><td>${esc(u.email)}</td><td>${roleSelect(u)}</td><td>${u.mfaEnabled ? "On" : "Off"}</td>
+          <td>${u.lastLoginAt ? esc(new Date(u.lastLoginAt).toLocaleString()) : "Never"}</td><td>${status(u.isActive ? "active" : "deactivated")}</td>
+          <td class="row-actions"><div class="actions actions--flush">${u.id === me.id ? "" : [u.isActive ? btn("deactivate", u.id, "Deactivate") : btn("activate", u.id, "Reactivate"), btn("reset", u.id, "Reset password"), btn("revoke", u.id, "Sign out everywhere"), u.mfaEnabled ? btn("mfa-off", u.id, "Turn off two-step") : ""].join("")}</div></td></tr>`).join("")}
+        </tbody></table><div id="userResult" role="status"></div></div>
+        <h2>Add a person</h2>
+        <form id="newUserForm" class="panel"><div class="form-row">
+          <label>Name<input class="mbt-input" name="displayName" required minlength="2" maxlength="80"></label>
+          <label>Email<input class="mbt-input" name="email" type="email" required maxlength="254"></label>
+          <label>Role<select class="mbt-input" name="role"><option value="analyst">analyst</option><option value="manager">manager</option><option value="owner">owner</option></select></label>
+          <label>&#8203;<button class="mbt-btn mbt-btn--primary btn-sm" type="submit">Create user</button></label>
+        </div><p class="note">A temporary password is shown once. Share it privately; the person changes it after signing in.</p></form>
+        <h2>Service accounts</h2>
+        <div class="panel"><table><thead><tr><th>Account</th><th>Role</th><th>API tokens</th><th>Actions</th></tr></thead><tbody>
+        ${services.map((u) => `<tr><td>${esc(u.displayName)}</td><td>${esc(u.role)}</td>
+          <td>${(u.apiTokens ?? []).map((t) => `<div>${esc(t.name)} · ${t.revoked ? "revoked" : `${t.lastUsedAt ? `used ${esc(new Date(t.lastUsedAt).toLocaleDateString())}` : "unused"}${t.expiresAt ? ` · expires ${esc(new Date(t.expiresAt).toLocaleDateString())}` : ""} <button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-revoke-token="${esc(t.id)}" data-id="${esc(u.id)}">Revoke</button>`}</div>`).join("") || "None"}</td>
+          <td>${u.isActive ? `<button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-issue-token="${esc(u.id)}">Issue token</button>` : status("deactivated")}</td></tr>`).join("")}
+        </tbody></table><p class="note">Tokens are for integrations only and are shown once. People always sign in with email and password.</p></div>`;
+    },
+    async security() {
+      return `<p class="mbt-eyebrow">Your security</p><h1>Your security</h1>
+        <div class="grid-2">
+          <form id="passwordForm" class="panel stack">
+            <h2 class="flush">Change password</h2>
+            <label class="field">Current password<input class="mbt-input" type="password" name="currentPassword" autocomplete="current-password" required maxlength="256"></label>
+            <label class="field">New password (12 characters or more)<input class="mbt-input" type="password" name="newPassword" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+            <div><button class="mbt-btn mbt-btn--primary btn-sm" type="submit">Change password</button></div>
+            <p id="passwordResult" class="note" role="status">Changing your password signs out your other sessions.</p>
+          </form>
+          <div class="panel stack">
+            <h2 class="flush">Two-step verification</h2>
+            ${me.mfaEnabled
+              ? `<p>On. Signing in asks for a 6-digit code from your authenticator app.</p><div><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-mfa="disable">Turn off</button></div>`
+              : me.mfaAvailable
+                ? `<p>Off. Turn it on so that signing in also needs a 6-digit code from an authenticator app.</p><div><button class="mbt-btn mbt-btn--primary btn-sm" type="button" data-mfa="enroll">Set up</button></div>`
+                : `<p>Off. The server administrator must set MFA_ENCRYPTION_KEY before two-step verification can be turned on.</p>`}
+            <div id="mfaArea"></div>
+          </div>
+        </div>`;
+    },
   };
 
   const pre = (o) => `<pre>${esc(JSON.stringify(o, null, 2))}</pre>`;
@@ -151,7 +238,51 @@
   document.addEventListener("click", async (e) => {
     const run = e.target.closest("[data-run]");
     const decide = e.target.closest("[data-decide]");
+    const userAction = e.target.closest("[data-user-action]");
+    const issue = e.target.closest("[data-issue-token]");
+    const revokeToken = e.target.closest("[data-revoke-token]");
+    const mfa = e.target.closest("[data-mfa]");
     try {
+      if (userAction) {
+        const id = encodeURIComponent(userAction.dataset.id);
+        const a = userAction.dataset.userAction;
+        if (a === "deactivate" && !confirm("Deactivate this person? They are signed out immediately.")) return;
+        if (a === "deactivate" || a === "activate") await api(`/api/users/${id}`, { method: "PATCH", body: JSON.stringify({ isActive: a === "activate" }) });
+        if (a === "revoke") await api(`/api/users/${id}/revoke-sessions`, { method: "POST" });
+        if (a === "mfa-off") await api(`/api/users/${id}/disable-mfa`, { method: "POST" });
+        if (a === "reset") {
+          if (!confirm("Reset this person's password? Their sessions end and a temporary password is shown once.")) return;
+          const r = await api(`/api/users/${id}/reset-password`, { method: "POST" });
+          await route();
+          $("#userResult").innerHTML = `<p class="note">Temporary password (shown once):</p><p class="secret">${esc(r.temporaryPassword)}</p>`;
+          return;
+        }
+        await route();
+      }
+      if (issue) {
+        const name = prompt("Name for this token (for example: shopify-sync)");
+        if (!name) return;
+        const r = await api(`/api/users/${encodeURIComponent(issue.dataset.issueToken)}/tokens`, { method: "POST", body: JSON.stringify({ name, expiresInDays: 90 }) });
+        await route();
+        $("#userResult").innerHTML = `<p class="note">API token for ${esc(name)} (shown once, expires in 90 days):</p><p class="secret">${esc(r.token)}</p>`;
+      }
+      if (revokeToken) {
+        if (!confirm("Revoke this token? Integrations using it stop working.")) return;
+        await api(`/api/users/${encodeURIComponent(revokeToken.dataset.id)}/tokens/${encodeURIComponent(revokeToken.dataset.revokeToken)}/revoke`, { method: "POST" });
+        await route();
+      }
+      if (mfa?.dataset.mfa === "enroll") {
+        const r = await api("/api/me/mfa/enroll", { method: "POST" });
+        $("#mfaArea").innerHTML = `<p class="note">Add this key to your authenticator app (choose "enter a setup key"), then enter the 6-digit code it shows.</p>
+          <p class="secret">${esc(r.secret.match(/.{1,4}/g).join(" "))}</p>
+          <details><summary class="meta">Setup link</summary><p class="secret">${esc(r.otpauthUri)}</p></details>
+          <form id="mfaConfirmForm" class="stack"><label class="field">6-digit code<input class="mbt-input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><div><button class="mbt-btn mbt-btn--primary btn-sm" type="submit">Turn on two-step verification</button></div></form>`;
+      }
+      if (mfa?.dataset.mfa === "disable") {
+        if (!confirm("Turn off two-step verification for your account?")) return;
+        await api("/api/me/mfa/disable", { method: "POST" });
+        me = await api("/api/me"); await route();
+      }
       if (run) {
         run.disabled = true; $("#aiResult").innerHTML = `<p class="note">Running…</p>`;
         const r = await api(`/api/ai/${run.dataset.run}`, { method: "POST", body: JSON.stringify(AI_BODIES[run.dataset.run] ?? {}) });
@@ -167,8 +298,40 @@
     } catch (err) { alert(err.message); if (run) run.disabled = false; }
   });
 
+  document.addEventListener("change", async (e) => {
+    const sel = e.target.closest("[data-role-for]");
+    if (!sel) return;
+    try {
+      if (!confirm(`Change this person's role to ${sel.value}? They are signed out and get the new permissions at next sign-in.`)) { await route(); return; }
+      await api(`/api/users/${encodeURIComponent(sel.dataset.roleFor)}`, { method: "PATCH", body: JSON.stringify({ role: sel.value }) });
+      await route();
+    } catch (err) { alert(err.message); await route(); }
+  });
+
   document.addEventListener("submit", async (e) => {
-    if (e.target.id !== "researchForm") return;
+    const id = e.target.id;
+    if (id === "newUserForm" || id === "passwordForm" || id === "mfaConfirmForm") {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      try {
+        if (id === "newUserForm") {
+          const r = await api("/api/users", { method: "POST", body: JSON.stringify(f) });
+          await route();
+          $("#userResult").innerHTML = `<p class="note">${esc(r.user.email)} can now sign in. Temporary password (shown once):</p><p class="secret">${esc(r.temporaryPassword)}</p>`;
+        }
+        if (id === "passwordForm") {
+          await api("/api/me/password", { method: "POST", body: JSON.stringify(f) });
+          e.target.reset();
+          $("#passwordResult").textContent = "Password changed. Your other sessions were signed out.";
+        }
+        if (id === "mfaConfirmForm") {
+          await api("/api/me/mfa/confirm", { method: "POST", body: JSON.stringify({ code: String(f.code).trim() }) });
+          me = await api("/api/me"); await route();
+        }
+      } catch (err) { alert(err.message); }
+      return;
+    }
+    if (id !== "researchForm") return;
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     const c = (v) => Math.round(Number(v) * 100);
@@ -205,16 +368,33 @@
     try { me = await api("/api/me"); } catch { return; }
     $("#login").hidden = true; $("#app").hidden = false;
     $("#whoami").textContent = `${me.displayName} · ${me.role}`;
+    document.querySelectorAll("[data-perm]").forEach((el) => (el.hidden = !me.permissions.includes(el.dataset.perm)));
     route(); refreshBadge();
   }
-  function logout() { sessionStorage.removeItem("mbt-token"); token = null; $("#app").hidden = true; $("#login").hidden = false; }
+  function showLogin() { me = null; $("#app").hidden = true; $("#login").hidden = false; $("#view").innerHTML = ""; }
+  const loginError = (msg) => { $("#loginError").textContent = msg; $("#loginError").hidden = false; };
 
   $("#loginForm").addEventListener("submit", async (e) => {
-    e.preventDefault(); token = $("#token").value.trim();
-    try { me = await api("/api/me"); sessionStorage.setItem("mbt-token", token); $("#token").value = ""; $("#loginError").hidden = true; start(); }
-    catch { $("#loginError").textContent = "That token was not recognised."; $("#loginError").hidden = false; }
+    e.preventDefault();
+    const totp = $("#totp").value.trim();
+    const body = { email: $("#email").value.trim(), password: $("#password").value, ...(!$("#totpRow").hidden && totp ? { totp } : {}) };
+    let res, data;
+    try {
+      res = await fetch("/api/auth/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      data = await res.json().catch(() => ({}));
+    } catch { return loginError("Could not reach the server."); }
+    if (res.ok) {
+      $("#password").value = ""; $("#totp").value = ""; $("#totpRow").hidden = true; $("#loginError").hidden = true;
+      return start();
+    }
+    if (data.error === "mfa_required") { $("#totpRow").hidden = false; $("#totp").focus(); return loginError(data.message); }
+    if (res.status === 429) return loginError(`Too many attempts. Try again in ${Math.ceil((data.retryAfterSeconds ?? 60) / 60)} minute(s).`);
+    loginError(data.message || "Sign-in failed.");
   });
-  $("#logout").addEventListener("click", logout);
+  $("#logout").addEventListener("click", async () => {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch { /* already signed out */ }
+    showLogin();
+  });
   window.addEventListener("hashchange", route);
-  if (token) start();
+  start();
 })();

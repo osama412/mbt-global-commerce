@@ -78,7 +78,8 @@ flowchart LR
 | `src/core/approvals.ts` | Approval workflow and action policy |
 | `src/core/rbac.ts` | Roles (owner, manager, analyst, ai_agent) and the permission matrix |
 | `src/core/audit.ts` | Hash-chained audit log with secret redaction |
-| `src/db/` | Stage 1 in-memory store + demo seed. Stage 2 swaps in a Postgres repository |
+| `src/db/` | Repository interfaces with PostgreSQL and in-memory implementations, migration runner, demo seed |
+| `src/auth/` | Passwords (scrypt), sessions, TOTP two-step verification, secret encryption, user management |
 | `db/migrations/` | PostgreSQL schema (validated in tests with PGlite) |
 | `src/ai/` | Claude client (structured outputs, refusal fallback, offline mode) + 7 services |
 | `src/marketplaces/` | Adapter interface, Shopify adapter, Amazon/Walmart/eBay stubs, order sync, live-mode guard |

@@ -16,8 +16,14 @@
     <form id="loginForm" class="login__card">
       <span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Owner Dashboard</span></span>
       <hr class="mbt-divider">
-      <label for="token" class="mbt-eyebrow mbt-eyebrow--on-dark">Access token</label>
-      <input id="token" class="mbt-input" type="password" autocomplete="current-password" required>
+      <label for="email" class="mbt-eyebrow mbt-eyebrow--on-dark">Email</label>
+      <input id="email" class="mbt-input" type="email" autocomplete="username" required maxlength="254">
+      <label for="password" class="mbt-eyebrow mbt-eyebrow--on-dark">Password</label>
+      <input id="password" class="mbt-input" type="password" autocomplete="current-password" required maxlength="256">
+      <div id="totpRow" class="login__totp" hidden>
+        <label for="totp" class="mbt-eyebrow mbt-eyebrow--on-dark">Authenticator code</label>
+        <input id="totp" class="mbt-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+      </div>
       <button class="mbt-btn mbt-btn--gold" type="submit">Sign in</button>
       <p id="loginError" class="login__error" role="alert" hidden></p>
       <p class="login__fine">Private. Activity is recorded in the audit log.</p>
@@ -37,6 +43,8 @@
           <li><a href="#marketplaces">Marketplaces</a></li>
           <li><a href="#ai">AI recommendations</a></li>
           <li><a href="#approvals">Approval center <span id="pendingBadge" class="pill" hidden></span></a></li>
+          <li data-perm="users:manage" hidden><a href="#users">Users and access</a></li>
+          <li><a href="#security">Your security</a></li>
         </ul>
       </nav>
       <div class="sidebar__foot"><p id="whoami" class="mbt-eyebrow mbt-eyebrow--on-dark"></p><button id="logout" class="mbt-btn mbt-btn--outline" type="button">Sign out</button></div>
@@ -47,5 +55,20 @@
     </main>
   </div>
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+
+  <dialog id="reauth" class="reauth" aria-labelledby="reauthTitle">
+    <form id="reauthForm" method="dialog" class="reauth__form">
+      <p class="mbt-eyebrow">Confirm it is you</p>
+      <h2 id="reauthTitle" class="reauth__title">Enter your password to continue</h2>
+      <p class="note">Approvals and account changes need a recent password check.</p>
+      <label class="field">Password<input id="reauthPassword" class="mbt-input" type="password" autocomplete="current-password" required maxlength="256"></label>
+      <label id="reauthTotpRow" class="field" hidden>Authenticator code<input id="reauthTotp" class="mbt-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
+      <p id="reauthError" class="form-error" role="alert" hidden></p>
+      <div class="actions actions--flush">
+        <button class="mbt-btn mbt-btn--primary btn-sm" type="submit" value="ok">Confirm</button>
+        <button class="mbt-btn mbt-btn--outline btn-sm" type="button" id="reauthCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

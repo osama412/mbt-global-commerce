@@ -19,6 +19,10 @@ Instructions for Claude Code when working in this repository.
 - Money is integer **cents**, rates are **basis points**. Use helpers in `src/core/money.ts`; never floats for money.
 - Validate all external input with Zod at the boundary (API bodies/queries, model output, marketplace payloads).
 - New API routes: require auth (automatic under `/api/*`) **and** a `guard("<permission>")`. Add an access-control test.
+  Approval decisions and account changes also need `recentAuth` (step-up). State-changing requests are JSON only.
+- Persistence goes through the repository interfaces in `src/db/repositories.ts`. Implement both the memory and
+  Postgres versions and extend `tests/repositories.test.ts`. Never interpolate values into SQL; use parameters.
+- People authenticate with sessions; API tokens are for service accounts only. Never log passwords, tokens or cookies.
 - Every new behavior gets tests in `tests/`. Tests never touch the network: use `FakeLlm`, `FakeAdapter`, injected `fetch`.
 - Schema changes: add a new numbered file in `db/migrations/` (never edit an applied one) and extend `tests/schema.test.ts`.
 - Claude API: default model `claude-opus-5-5` via `CLAUDE_MODEL`; structured outputs via `betaZodOutputFormat`;

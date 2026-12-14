@@ -23,7 +23,8 @@ Amazon, Walmart and eBay.
 | Domain core | `src/core/` | Products, profit, inventory, approvals, RBAC, audit |
 | AI engine | `src/ai/` | 7 Claude services; propose-only, approval-gated |
 | Marketplaces | `src/marketplaces/` | Shopify adapter, order sync, live-mode guard, Amazon/Walmart/eBay stubs |
-| Database | `db/migrations/`, [`docs/database.md`](docs/database.md) | PostgreSQL schema |
+| Database | `db/migrations/`, `src/db/`, [`docs/database.md`](docs/database.md) | PostgreSQL schema, migration runner, repositories |
+| Security | `src/auth/`, `src/api/`, [`docs/security.md`](docs/security.md) | Sign-in, sessions, two-step verification, roles, rate limits |
 | Architecture | [`docs/architecture.md`](docs/architecture.md) | Diagram and principles |
 
 ## Quick start
@@ -31,11 +32,15 @@ Amazon, Walmart and eBay.
 ```bash
 nvm use                 # Node 22
 npm install
-cp .env.example .env
-# set OWNER_API_TOKEN in .env:  openssl rand -hex 32
-npm run check           # typecheck + 133 tests + Shopify Theme Check
-npm run dev             # owner dashboard at http://127.0.0.1:8787 (sign in with OWNER_API_TOKEN)
+cp .env.example .env    # then set MFA_ENCRYPTION_KEY: openssl rand -hex 32
+npm run check           # typecheck + 213 tests + Shopify Theme Check
+npm run user:create-owner -- --email you@example.com --name "Your Name"   # prints a one-time password
+npm run dev             # owner dashboard at http://127.0.0.1:8787 (demo data)
 ```
+
+Without `DATABASE_URL`, development uses a local PostgreSQL-compatible database (PGlite) in `.data/`,
+migrated automatically. With `DATABASE_URL`, run `npm run db:migrate` first; the server refuses to start
+with pending migrations. Production requires `DATABASE_URL` and never loads demonstration data.
 
 AI services run **offline** until credentials are present. To enable Claude, either set `ANTHROPIC_API_KEY`
 in `.env`, or sign in with `ant auth login` and set `AI_ENABLED=true`.
@@ -51,6 +56,9 @@ shopify theme dev --path apps/storefront-theme --store your-dev-store.myshopify.
 | Command | Does |
 |---|---|
 | `npm run dev` / `npm start` | Owner API + dashboard (demo data, localhost only) |
+| `npm run db:migrate` | Apply pending migrations in `db/migrations/` |
+| `npm run db:seed` | Load demonstration catalog and orders (refused in production) |
+| `npm run user:create-owner -- --email … --name …` | Create the first owner account |
 | `npm test` | Vitest suite (no network; AI is faked) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint:theme` | Shopify Theme Check on the theme |
@@ -71,7 +79,9 @@ mbt-global-commerce/
 ├── scripts/                  sync-brand, theme-check
 ├── src/
 │   ├── core/                 money, product, profit, inventory, rbac, approvals, audit
-│   ├── db/                   store (Stage 1, in-memory) + demo seed
+│   ├── auth/                 passwords (scrypt), sessions, TOTP, secret encryption
+│   ├── cli/                  migrate, seed, create-owner
+│   ├── db/                   repositories (PostgreSQL + in-memory), migration runner, demo seed
 │   ├── ai/                   Claude client + services/
 │   ├── marketplaces/         adapters/, order-sync, live-guard
 │   └── api/                  Hono app, auth, server
