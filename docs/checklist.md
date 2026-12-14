@@ -35,12 +35,24 @@ Legend: ✅ done and tested · 🟡 built, not yet connected to a real service �
 - ✅ Owner user management: invite, change role, deactivate, reset password, sign out everywhere, service-account API tokens
 - ✅ CSRF protection (same-origin JSON only), dashboard rate limits (per IP, per email, per user, AI, sensitive)
 - ⬜ Structured logging without PII; log shipping
-- ⬜ Password reset by email (needs an email provider: paid service, needs approval)
-- 🔒 Choose hosting for the private API/dashboard (no public exposure; VPN or SSO in front) and a managed PostgreSQL
+- ✅ Password reset by email (Resend; free plan is enough)
+- ✅ Hosting prepared: Railway config (`railway.json`), managed PostgreSQL, health check, pre-deploy migrations
 
-## Stage 3: Shopify development store
+## Stage 3: iPhone operations (this stage)
+- ✅ One-time owner setup from the browser (setup code in the server log; no terminal)
+- ✅ Two-step verification mandatory for owners and managers; tappable authenticator link
+- ✅ Password reset and owner alerts by email (Resend), approval-request emails, daily summary
+- ✅ Claude usage metering with monthly and daily spending limits, 80 % alert, usage page
+- ✅ Shopify: Dev Dashboard client credentials, read-only connection check, order import, signed webhooks
+- ✅ Mobile dashboard: bottom tab bar, card tables, Add to Home Screen (PWA manifest and icons)
+- ✅ Production start-up checks (refuses unsafe configuration); deployment guide with costs
+- 🔒 Subscribe to Railway Hobby and deploy (**spends money**; makes the sign-in page reachable)
+- 🔒 Add Anthropic API credit and set a Console spend limit (**spends money**)
+- 🔒 Verify a sending domain in Resend (needs a domain you own)
+
+## Stage 3b: Shopify development store
 - 🔒 Create a Shopify **development** store (free, no live checkout)
-- 🔒 Create a custom app with read scopes (`read_orders`, `read_products`, `read_inventory`) and store the token in a secrets manager
+- 🔒 Create a Dev Dashboard app with read scopes (`read_orders`, `read_products`, `read_inventory`); client ID and secret go in Railway Variables
 - ⬜ Upload theme via Shopify CLI (`shopify theme dev --path apps/storefront-theme`)
 - ⬜ Configure menus (`main-menu`, `footer`, `customer-care`), collections, Search & Discovery filters
 - ⬜ Paste reviewed policy texts into Settings → Policies

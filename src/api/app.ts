@@ -20,6 +20,11 @@ import type { MarketplaceAdapter } from "../marketplaces/types.js";
 import type { LiveGuardConfig } from "../marketplaces/live-guard.js";
 import { AuthError, type AuthService, type SessionContext } from "../auth/service.js";
 import { RATE_RULES, RateLimiter, applyHeaders, rateLimit, tooMany, type RateRules } from "./rate-limit.js";
+import { MeteredLlm, usageReport } from "../ai/usage.js";
+import { buildDailySummary } from "../notify/daily.js";
+import type { Notifier } from "../notify/notifier.js";
+import { mapShopifyWebhookOrder, verifyShopifyHmac, type ShopifyAdapter } from "../marketplaces/adapters/shopify.js";
+import { applyExternalOrders, syncOrders } from "../marketplaces/order-sync.js";
 
 export interface AppDeps {
   repos: Repositories;
@@ -40,7 +45,25 @@ export interface AppDeps {
   publicOrigin?: string | undefined;
   /** Resolves the client IP (rate limiting, audit). Behind a proxy, configure via TRUST_PROXY. */
   clientIp?: (c: Context) => string;
+  /** Business and security email. */
+  notifier?: Notifier;
+  /** The Shopify adapter (also listed in adapters), for the connection check, sync and webhooks. */
+  shopify?: ShopifyAdapter;
+  /** Shopify app client secret: verifies webhook signatures. Webhooks are refused without it. */
+  shopifyWebhookSecret?: string | undefined;
+  /** Readiness probe for /health (e.g. SELECT 1). */
+  healthCheck?: () => Promise<boolean>;
 }
+
+/** Endpoints reachable without signing in (each has its own rate limits). */
+const PUBLIC_API = new Set([
+  "/api/auth/login",
+  "/api/auth/password-reset/request", "/api/auth/password-reset/inspect", "/api/auth/password-reset/confirm",
+  "/api/setup/status", "/api/setup/begin", "/api/setup/complete",
+]);
+
+/** While a person must still turn on two-step verification, only these endpoints work. */
+const MFA_ENROLMENT_ALLOWED = new Set(["/api/me", "/api/auth/logout", "/api/auth/reauth", "/api/me/mfa/enroll", "/api/me/mfa/confirm"]);
 
 type Auth =
   | { method: "session"; principal: Principal; ctx: SessionContext }
@@ -88,12 +111,56 @@ export function createApp(deps: AppDeps) {
     return c.json({ error: "internal_error" }, 500); // never leak stack traces or internals
   });
 
-  app.get("/health", (c) => c.json({ ok: true }));
+  app.get("/health", async (c) => {
+    // Railway's deploy check: only answers healthy once the database responds. Reveals nothing else.
+    const ok = deps.healthCheck ? await deps.healthCheck().catch(() => false) : true;
+    return c.json({ ok }, ok ? 200 : 503);
+  });
   if (deps.dashboardHtml) app.get("/", (c) => c.html(deps.dashboardHtml!));
   app.get("/static/*", (c) => {
     const file = deps.staticFiles?.get(c.req.path.slice("/static/".length));
     if (!file) return c.json({ error: "not_found" }, 404);
     return c.body(file.body as never, 200, { "Content-Type": file.type, "Cache-Control": "public, max-age=300" });
+  });
+  app.get("/manifest.webmanifest", (c) => {
+    const f = deps.staticFiles?.get("manifest.webmanifest");
+    return f ? c.body(f.body as never, 200, { "Content-Type": "application/manifest+json", "Cache-Control": "public, max-age=300" }) : c.notFound();
+  });
+
+  // ---- Shopify webhooks: outside /api (no cookies, no CSRF); authenticated by HMAC over the raw body.
+  app.post("/webhooks/shopify", bodyLimit({ maxSize: 1_000_000, onError: (c) => c.json({ error: "payload_too_large" }, 413) }), async (c) => {
+    const lim = await deps.limiter.check(rules.ipGlobal, `webhook:${clientIp(c)}`);
+    if (!lim.allowed) return tooMany(c, lim);
+    if (!deps.shopifyWebhookSecret) return c.json({ error: "webhooks_not_configured" }, 503);
+    const raw = new Uint8Array(await c.req.arrayBuffer());
+    if (!verifyShopifyHmac(raw, c.req.header("x-shopify-hmac-sha256"), deps.shopifyWebhookSecret)) return c.json({ error: "invalid_signature" }, 401);
+    const shop = (c.req.header("x-shopify-shop-domain") ?? "").toLowerCase();
+    if (deps.shopify?.storeDomain && shop !== deps.shopify.storeDomain) return c.json({ error: "unknown_shop" }, 401);
+    const topic = (c.req.header("x-shopify-topic") ?? "").slice(0, 100);
+    const deliveryId = (c.req.header("x-shopify-webhook-id") ?? c.req.header("x-shopify-event-id") ?? "").slice(0, 200);
+    if (!deliveryId) return c.json({ error: "missing_webhook_id" }, 400);
+    let body: unknown;
+    try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { return c.json({ error: "invalid_json" }, 400); }
+
+    // Applying an order is idempotent, so a retried delivery is harmless. It is recorded only after
+    // it succeeds: a failure returns 500 and Shopify retries.
+    let detail: Record<string, unknown> = { topic };
+    let action = "webhook.received";
+    if (topic.startsWith("orders/")) {
+      let order;
+      try { order = mapShopifyWebhookOrder(body); } catch { order = null; }
+      if (!order) { action = "webhook.rejected"; detail = { topic, reason: "unrecognised order payload" }; }
+      else {
+        const r = await applyExternalOrders(store, "shopify", [order]);
+        action = "webhook.order_applied";
+        detail = { topic, created: r.created, updated: r.updated, issues: r.issues.map((i) => i.kind) };
+      }
+    }
+    // Privacy topics (customers/data_request, customers/redact, shop/redact) and app/uninstalled are
+    // acknowledged and logged: this system stores no customer personal data.
+    const first = await deps.repos.webhooks.recordOnce("shopify", deliveryId, topic, (deps.now?.() ?? new Date()).toISOString());
+    if (first) await deps.approvals.audit.record("shopify", action, deliveryId, detail);
+    return c.json({ ok: true, ...(first ? {} : { duplicate: true }) });
   });
 
   // ---- 1. coarse per-IP limit on every API call, before any work
@@ -124,7 +191,8 @@ export function createApp(deps: AppDeps) {
     return schema.parse(body);
   };
 
-  // ---- 3. login (public, rate limited per IP and per email; accounts also lock after repeated failures)
+  // ---- 3. public account flows: login, password reset, first-owner setup
+  // (rate limited per IP and per email; accounts also lock after repeated failures)
   const LoginBody = z.object({
     email: z.string().trim().toLowerCase().email().max(254),
     password: z.string().min(1).max(256),
@@ -144,15 +212,83 @@ export function createApp(deps: AppDeps) {
         ? c.json({ error: "mfa_required", message: "Enter the 6-digit code from your authenticator app." }, 401)
         : c.json({ error: "invalid_credentials", message: "Email or password is incorrect, or the account is temporarily locked." }, 401);
     }
-    setCookie(c, COOKIE, r.sessionToken, {
-      httpOnly: true, secure, sameSite: "Strict", path: "/", maxAge: Math.floor(deps.auth.config.absoluteTimeoutMs / 1000),
-    });
-    return c.json({ user: r.user });
+    setSessionCookie(c, r.sessionToken);
+    return c.json({ user: r.user, mfaEnrolmentRequired: deps.auth.mfaEnrolmentRequired((await deps.repos.users.findById(r.user.id))!) });
+  });
+
+  const setSessionCookie = (c: Context, token: string) => setCookie(c, COOKIE, token, {
+    httpOnly: true, secure, sameSite: "Strict", path: "/", maxAge: Math.floor(deps.auth.config.absoluteTimeoutMs / 1000),
+  });
+  /** Per-IP and per-key limits for public endpoints. Returns a 429 response, or null to continue. */
+  const publicLimit = async (c: Context, key?: string) => {
+    const byIp = await deps.limiter.check(rules.loginIp, clientIp(c));
+    if (!byIp.allowed) return tooMany(c, byIp);
+    if (key !== undefined) {
+      const byKey = await deps.limiter.check(rules.loginEmail, key);
+      if (!byKey.allowed) return tooMany(c, byKey);
+    }
+    return null;
+  };
+  const Email = z.string().trim().toLowerCase().email().max(254);
+  const Totp = z.string().regex(/^\d{6}$/);
+
+  app.post("/api/auth/password-reset/request", async (c) => {
+    const limited = await publicLimit(c);
+    if (limited) return limited;
+    const { email } = await json(c, z.object({ email: Email }));
+    const byEmail = await deps.limiter.check(rules.loginEmail, `reset:${email}`);
+    // Same response either way: never reveal whether an account exists.
+    if (byEmail.allowed) await deps.auth.requestPasswordReset(email, clientIp(c));
+    return c.json({ ok: true, message: "If that email belongs to an account, a reset link is on its way. It expires in 30 minutes." });
+  });
+  const ResetToken = z.string().min(20).max(128);
+  app.post("/api/auth/password-reset/inspect", async (c) => {
+    const limited = await publicLimit(c);
+    if (limited) return limited;
+    const { token } = await json(c, z.object({ token: ResetToken }));
+    return c.json(await deps.auth.inspectPasswordReset(token));
+  });
+  app.post("/api/auth/password-reset/confirm", async (c) => {
+    const limited = await publicLimit(c);
+    if (limited) return limited;
+    const b = await json(c, z.object({ token: ResetToken, newPassword: z.string().min(1).max(256), totp: Totp.optional() }));
+    await deps.auth.completePasswordReset({ token: b.token, newPassword: b.newPassword, totp: b.totp, ip: clientIp(c) });
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/setup/status", async (c) => {
+    const limited = await publicLimit(c);
+    if (limited) return limited;
+    const needed = await deps.auth.setupNeeded();
+    if (needed) {
+      // If the last code expired, print a fresh one to the server log (never in the response).
+      const issued = await deps.auth.issueSetupCode({ rotate: false });
+      if (issued) logSetupCode(issued);
+    }
+    return c.json({ needed, mfaRequired: deps.auth.mfaAvailable });
+  });
+  const SetupCode = z.string().trim().min(20).max(40);
+  app.post("/api/setup/begin", async (c) => {
+    const limited = await publicLimit(c, "setup");
+    if (limited) return limited;
+    const { code } = await json(c, z.object({ code: SetupCode }));
+    return c.json(await deps.auth.beginOwnerSetup(code));
+  });
+  app.post("/api/setup/complete", async (c) => {
+    const limited = await publicLimit(c, "setup");
+    if (limited) return limited;
+    const b = await json(c, z.object({
+      code: SetupCode, email: Email, displayName: z.string().trim().min(2).max(80),
+      password: z.string().min(1).max(256), pending: z.string().max(400).optional(), totp: Totp.optional(),
+    }));
+    const r = await deps.auth.completeOwnerSetup({ ...b, ip: clientIp(c), userAgent: c.req.header("user-agent") ?? null });
+    setSessionCookie(c, r.sessionToken);
+    return c.json({ user: r.user }, 201);
   });
 
   // ---- 4. authentication for everything else under /api: session cookie (people) or bearer token (service accounts)
   app.use("/api/*", async (c, next) => {
-    if (c.req.path === "/api/auth/login") return next();
+    if (PUBLIC_API.has(c.req.path)) return next();
     const m = /^Bearer\s+(\S+)$/.exec(c.req.header("authorization") ?? "");
     if (m) {
       const t = await deps.auth.authenticateApiToken(m[1]);
@@ -168,12 +304,16 @@ export function createApp(deps: AppDeps) {
     }
     c.set("auth", { method: "session", principal: s.principal, ctx: s });
     c.set("principal", s.principal);
+    // Two-step verification is mandatory for owners and managers: until it is on, only enrolment works.
+    if (deps.auth.mfaEnrolmentRequired(s.user) && !MFA_ENROLMENT_ALLOWED.has(c.req.path)) {
+      return c.json({ error: "mfa_enrollment_required", message: "Turn on two-step verification to continue." }, 403);
+    }
     await next();
   });
 
   // ---- 5. per-user limit
   app.use("/api/*", async (c, next) => {
-    if (c.req.path === "/api/auth/login") return next();
+    if (PUBLIC_API.has(c.req.path)) return next();
     return rateLimit(deps.limiter, rules.user, (cc) => (cc as Context<Env>).get("principal").id)(c, next);
   });
 
@@ -204,6 +344,7 @@ export function createApp(deps: AppDeps) {
       email: a.method === "session" ? a.ctx.user.email : null,
       mfaEnabled: a.method === "session" ? a.ctx.user.mfaEnabled : false,
       mfaAvailable: deps.auth.mfaAvailable,
+      mfaEnrolmentRequired: a.method === "session" ? deps.auth.mfaEnrolmentRequired(a.ctx.user) : false,
       recentlyAuthenticated: a.method === "session" ? deps.auth.isRecentlyAuthenticated(a.ctx.session) : false,
       permissions: PERMISSIONS.filter((perm) => can(p, perm)),
     });
@@ -376,6 +517,48 @@ export function createApp(deps: AppDeps) {
     }
   });
 
+  // ---- Claude usage and spending limits
+  app.get("/api/ai/usage", guard("finance:read"), async (c) => {
+    if (!(deps.llm instanceof MeteredLlm)) return c.json({ metered: false, model: deps.llm.model });
+    return c.json({ metered: true, ...(await usageReport(deps.llm, deps.repos.aiUsage, deps.now?.() ?? new Date())) });
+  });
+
+  // ---- integrations (status, read-only Shopify check, manual order sync)
+  app.get("/api/integrations", guard("marketplaces:read"), async (c) => c.json({
+    shopify: {
+      configured: deps.shopify?.configured ?? false,
+      authMode: deps.shopify?.authMode ?? "none",
+      storeDomain: deps.shopify?.storeDomain ?? null,
+      webhooksConfigured: !!deps.shopifyWebhookSecret,
+      liveWrites: deps.liveConfig.liveModeEnabled,
+    },
+    email: { provider: deps.notifier?.mailerKind ?? "none" },
+    ai: { model: deps.llm.model, metered: deps.llm instanceof MeteredLlm },
+    security: { mfaAvailable: deps.auth.mfaAvailable, mfaRequiredRoles: deps.auth.config.mfaRequiredRoles },
+  }));
+  app.post("/api/integrations/shopify/check", guard("marketplaces:configure"), limit("sensitive"), async (c) => {
+    if (!deps.shopify) return c.json({ ok: false, error: "Shopify is not configured." });
+    const r = await deps.shopify.checkConnection();
+    await deps.approvals.audit.record(c.get("principal").id, "integration.shopify_checked", "shopify", { ok: r.ok });
+    return c.json(r);
+  });
+  app.post("/api/integrations/shopify/sync", guard("marketplaces:configure"), limit("sensitive"), async (c) => {
+    if (!deps.shopify?.configured) return c.json({ error: "not_configured", message: "Shopify is not configured." }, 409);
+    const { days } = await json(c, z.object({ days: z.number().int().min(1).max(60).default(7) }));
+    const since = new Date((deps.now?.() ?? new Date()).getTime() - days * 86_400_000).toISOString();
+    const r = await syncOrders(store, deps.shopify, since); // reads orders; updates local stock only
+    await deps.approvals.audit.record(c.get("principal").id, "integration.shopify_synced", "shopify", { fetched: r.fetched, created: r.created, updated: r.updated, issues: r.issues.length });
+    return c.json(r);
+  });
+
+  // ---- notifications
+  app.post("/api/notifications/daily-summary", guard("finance:read"), limit("sensitive"), async (c) => {
+    if (!deps.notifier) return c.json({ error: "not_configured" }, 409);
+    const summary = await buildDailySummary(deps.repos, deps.approvals, deps.llm, deps.now?.() ?? new Date());
+    const r = await deps.notifier.dailySummary(summary);
+    return c.json({ result: r.status });
+  });
+
   // ---- approval center
   const StatusQuery = z.object({ status: z.enum(["pending", "approved", "rejected", "expired", "executed"]).optional() });
   app.get("/api/approvals", guard("approvals:read"), async (c) => {
@@ -399,6 +582,22 @@ export function createApp(deps: AppDeps) {
   return app;
 }
 
+/** The setup code goes to the server log only (Railway: Deployments > View logs). */
+export function logSetupCode(issued: { code: string; expiresAt: string }, log: (l: string) => void = console.log) {
+  log([
+    "",
+    "==================== OWNER SETUP ====================",
+    "No owner account exists yet. Open the dashboard, choose",
+    "\"Set up owner account\" and enter this one-time code:",
+    "",
+    `    ${issued.code}`,
+    "",
+    `Valid until ${issued.expiresAt.replace("T", " ").slice(0, 16)} UTC, single use.`,
+    "=====================================================",
+    "",
+  ].join("\n"));
+}
+
 export function loadDashboardHtml(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); } catch { return undefined; }
 }
@@ -406,6 +605,10 @@ export function loadDashboardHtml(path: string): string | undefined {
 const STATIC_ALLOWLIST: Record<string, [string, string]> = {
   "dashboard.js": ["apps/dashboard/dashboard.js", "text/javascript; charset=utf-8"],
   "dashboard.css": ["apps/dashboard/dashboard.css", "text/css; charset=utf-8"],
+  "manifest.webmanifest": ["apps/dashboard/manifest.webmanifest", "application/manifest+json"],
+  "icon.svg": ["apps/dashboard/icon.svg", "image/svg+xml"],
+  "apple-touch-icon.png": ["apps/dashboard/apple-touch-icon.png", "image/png"],
+  "icon-512.png": ["apps/dashboard/icon-512.png", "image/png"],
   "tokens.css": ["brand/tokens.css", "text/css; charset=utf-8"],
   "components.css": ["brand/components.css", "text/css; charset=utf-8"],
   "fonts.css": ["brand/fonts.css", "text/css; charset=utf-8"],

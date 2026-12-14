@@ -6,6 +6,11 @@
   const pct = (bps) => bps == null ? "–" : `${(bps / 100).toFixed(1)}%`;
   const label = (s) => esc(String(s).replace(/_/g, " "));
   const status = (s) => `<span class="status status--${esc(s)}">${label(s)}</span>`;
+  const num = (n) => new Intl.NumberFormat("en-US").format(n ?? 0);
+  // AI costs arrive in micro-dollars; show cents precision, or more for tiny amounts.
+  const microUsd = (m) => m == null ? "–" : (m > 0 && m < 10_000 ? `$${(m / 1_000_000).toFixed(4)}` : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(m / 1_000_000));
+  // A tappable otpauth:// link opens the authenticator app directly on iPhone; the key is the fallback.
+  const otpLink = (uri) => uri ? `<p><a class="mbt-btn mbt-btn--outline btn-sm" href="${esc(uri)}">Open in authenticator app</a></p>` : "";
   let me = null;
   let reauthPending = null;
 
@@ -20,6 +25,7 @@
     const body = await res.json().catch(() => ({}));
     if (res.status === 401 && body.error === "reauth_required" && !retried) { await reauthenticate(); return api(path, opts, true); }
     if (res.status === 401 && body.error === "unauthorized") { showLogin(); throw Object.assign(new Error("Please sign in again."), { status: 401 }); }
+    if (res.status === 403 && body.error === "mfa_enrollment_required") { showMfaEnrolment(); throw Object.assign(new Error("Set up two-step verification first."), { status: 403 }); }
     if (res.status === 429) throw Object.assign(new Error(`Too many requests. Try again in ${body.retryAfterSeconds ?? 60} seconds.`), { status: 429 });
     if (!res.ok) throw Object.assign(new Error(body.message || body.issues?.[0]?.message || body.error || `HTTP ${res.status}`), { status: res.status, body });
     return body;
@@ -200,6 +206,50 @@
           <td>${u.isActive ? `<button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-issue-token="${esc(u.id)}">Issue token</button>` : status("deactivated")}</td></tr>`).join("")}
         </tbody></table><p class="note">Tokens are for integrations only and are shown once. People always sign in with email and password.</p></div>`;
     },
+    async "ai-usage"() {
+      const r = await api("/api/ai/usage");
+      if (!r.metered) return `<p class="mbt-eyebrow">AI usage</p><h1>AI usage and limits</h1><p class="empty">Usage metering is off.</p>`;
+      const b = r.budget;
+      const meter = (spent, limit) => `<div class="meter"><div class="meter__fill${spent >= limit ? " meter__fill--over" : ""}" data-w="${Math.min(100, limit ? (spent / limit) * 100 : 100).toFixed(1)}"></div></div>`;
+      const tile = (labelText, s) => `<div class="tile"><div class="tile__label">${labelText}</div><div class="tile__value">${microUsd(s.spentMicroUsd)}</div>${meter(s.spentMicroUsd, s.limitMicroUsd)}<div class="tile__note">of ${microUsd(s.limitMicroUsd)} limit</div></div>`;
+      const rows = (kind) => r.breakdown.filter((x) => x.kind === kind).map((x) => `<tr><td>${esc(x.key)}</td><td class="num">${x.totals.runs}</td><td class="num">${num(x.totals.inputTokens)} / ${num(x.totals.outputTokens)}</td><td class="num">${microUsd(x.totals.costMicroUsd)}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">No runs this month.</td></tr>`;
+      return `<p class="mbt-eyebrow">AI usage</p><h1>AI usage and limits</h1>
+        ${b.blocked ? `<p class="alert">${esc(b.reason)} Claude is paused until the limit resets or you raise it in Railway variables.</p>` : ""}
+        <div class="tiles">${tile("This month", b.month)}${tile("Today (UTC)", b.day)}
+          <div class="tile"><div class="tile__label">Runs this month</div><div class="tile__value">${r.monthTotals.runs}</div><div class="tile__note">Model ${esc(r.model)}</div></div></div>
+        <h2>By service this month</h2>
+        <div class="panel"><table><thead><tr><th>Service</th><th class="num">Runs</th><th class="num">Tokens in / out</th><th class="num">Cost</th></tr></thead><tbody>${rows("service")}</tbody></table></div>
+        <h2>By model this month</h2>
+        <div class="panel"><table><thead><tr><th>Model</th><th class="num">Runs</th><th class="num">Tokens in / out</th><th class="num">Cost</th></tr></thead><tbody>${rows("model")}</tbody></table></div>
+        <h2>Recent runs</h2>
+        <div class="panel"><table><thead><tr><th>When</th><th>Service</th><th>Status</th><th class="num">Cost</th></tr></thead><tbody>
+        ${r.recent.map((x) => `<tr><td>${esc(new Date(x.createdAt).toLocaleString())}</td><td>${esc(x.service)}</td><td>${label(x.status)}</td><td class="num">${microUsd(x.costMicroUsd)}${x.priceKnown ? "" : " *"}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">No runs yet.</td></tr>`}
+        </tbody></table>
+        <p class="note">Costs are computed from token counts and the published price list, and rounded up. Limits are set by AI_MONTHLY_BUDGET_CENTS and AI_DAILY_BUDGET_CENTS. Also set a spend limit in the Anthropic Console as a second safety net.</p></div>`;
+    },
+    async integrations() {
+      const i = await api("/api/integrations");
+      const yes = (v, on = "Connected", off = "Not set up") => `<span class="status status--${v ? "ok" : "pending"}">${esc(v ? on : off)}</span>`;
+      const canConfigure = me.permissions.includes("marketplaces:configure");
+      return `<p class="mbt-eyebrow">Connections</p><h1>Connections</h1>
+        <div class="stack">
+          <div class="panel stack"><h2 class="flush">Shopify</h2>
+            <p>${yes(i.shopify.configured)} ${i.shopify.storeDomain ? `· ${esc(i.shopify.storeDomain)}` : ""}</p>
+            <p class="note">Order webhooks: ${i.shopify.webhooksConfigured ? "verified with your app secret" : "not set up"}. Live writes: ${i.shopify.liveWrites ? "ON" : "OFF (dry run)"}. Checkout stays on Shopify's own checkout.</p>
+            ${canConfigure ? `<div class="actions actions--flush"><button class="mbt-btn mbt-btn--primary btn-sm" type="button" data-int="shopify-check" ${i.shopify.configured ? "" : "disabled"}>Test connection</button><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-int="shopify-sync" ${i.shopify.configured ? "" : "disabled"}>Import last 7 days of orders</button></div>` : ""}
+            <div id="intResult" role="status"></div></div>
+          <div class="panel stack"><h2 class="flush">Email (Resend)</h2>
+            <p>${yes(i.email.provider === "resend", "Sending", "Not set up: emails are written to the server log only")}</p>
+            <p class="note">Used for password resets, sign-in alerts, approval requests and the daily summary.</p>
+            ${me.permissions.includes("finance:read") ? `<div><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-int="daily-summary">Send today's summary now</button></div>` : ""}</div>
+          <div class="panel stack"><h2 class="flush">Claude</h2>
+            <p>${yes(i.ai.model && i.ai.model !== "offline", "Ready", "No API key: AI features run in offline mode")}</p>
+            <p class="note">Model ${esc(i.ai.model)}. ${i.ai.metered ? `Spending limits are on. <a class="mbt-link" href="#ai-usage">See usage</a>.` : ""}</p></div>
+          <div class="panel stack"><h2 class="flush">Security</h2>
+            <p>${yes(i.security.mfaAvailable, "Two-step verification available", "MFA_ENCRYPTION_KEY missing")}</p>
+            <p class="note">Two-step verification is required for: ${esc(i.security.mfaRequiredRoles.join(", ") || "nobody")}.</p></div>
+        </div>`;
+    },
     async security() {
       return `<p class="mbt-eyebrow">Your security</p><h1>Your security</h1>
         <div class="grid-2">
@@ -275,13 +325,33 @@
         const r = await api("/api/me/mfa/enroll", { method: "POST" });
         $("#mfaArea").innerHTML = `<p class="note">Add this key to your authenticator app (choose "enter a setup key"), then enter the 6-digit code it shows.</p>
           <p class="secret">${esc(r.secret.match(/.{1,4}/g).join(" "))}</p>
-          <details><summary class="meta">Setup link</summary><p class="secret">${esc(r.otpauthUri)}</p></details>
+          ${otpLink(r.otpauthUri)}
           <form id="mfaConfirmForm" class="stack"><label class="field">6-digit code<input class="mbt-input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><div><button class="mbt-btn mbt-btn--primary btn-sm" type="submit">Turn on two-step verification</button></div></form>`;
       }
       if (mfa?.dataset.mfa === "disable") {
         if (!confirm("Turn off two-step verification for your account?")) return;
         await api("/api/me/mfa/disable", { method: "POST" });
         me = await api("/api/me"); await route();
+      }
+      const int = e.target.closest("[data-int]");
+      if (int) {
+        int.disabled = true;
+        const out = $("#intResult");
+        try {
+          if (int.dataset.int === "shopify-check") {
+            const r = await api("/api/integrations/shopify/check", { method: "POST" });
+            out.innerHTML = r.ok ? `<p class="note">Connected to ${esc(r.shopName)} (${esc(r.domain)}, ${esc(r.currency)}).</p>` : `<p class="form-error">${esc(r.error)}</p>`;
+          }
+          if (int.dataset.int === "shopify-sync") {
+            const r = await api("/api/integrations/shopify/sync", { method: "POST", body: JSON.stringify({ days: 7 }) });
+            out.innerHTML = `<p class="note">Fetched ${r.fetched} orders: ${r.created} new, ${r.updated} updated. ${r.issues.length ? `${r.issues.length} need attention.` : ""}</p>${r.issues.length ? pre(r.issues) : ""}`;
+          }
+          if (int.dataset.int === "daily-summary") {
+            const r = await api("/api/notifications/daily-summary", { method: "POST" });
+            alert(r.result === "sent" ? "Summary sent." : `Summary not emailed (${r.result}). Check the email setup.`);
+          }
+        } finally { int.disabled = false; }
+        return;
       }
       if (run) {
         run.disabled = true; $("#aiResult").innerHTML = `<p class="note">Running…</p>`;
@@ -326,6 +396,7 @@
         }
         if (id === "mfaConfirmForm") {
           await api("/api/me/mfa/confirm", { method: "POST", body: JSON.stringify({ code: String(f.code).trim() }) });
+          if (!$("#authAlt").hidden) { hideAlt(); return start(); }
           me = await api("/api/me"); await route();
         }
       } catch (err) { alert(err.message); }
@@ -350,28 +421,43 @@
   });
 
   // Widths are set through the CSSOM because the CSP forbids inline style attributes.
-  const applyWidths = () => document.querySelectorAll("[data-w]").forEach((el) => (el.style.width = `${el.dataset.w}%`));
+  const applyWidths = () => {
+    document.querySelectorAll("[data-w]").forEach((el) => (el.style.width = `${el.dataset.w}%`));
+    // On a phone each table row becomes a card; label every cell with its column heading.
+    document.querySelectorAll("#view table").forEach((t) => {
+      const heads = [...t.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+      t.classList.add("cards");
+      t.querySelectorAll("tbody tr").forEach((tr) => [...tr.children].forEach((td, i) => { if (heads[i] && !td.hasAttribute("colspan")) td.dataset.label = heads[i]; }));
+    });
+  };
 
   async function refreshBadge() {
-    try { const { items } = await api("/api/approvals?status=pending"); const b = $("#pendingBadge"); b.textContent = items.length; b.hidden = !items.length; } catch {}
+    try { const { items } = await api("/api/approvals?status=pending"); document.querySelectorAll("[data-badge]").forEach((b) => { b.textContent = items.length; b.hidden = !items.length; }); } catch {}
   }
 
   async function route() {
     const name = (location.hash.slice(1) || "overview");
     const view = views[name] ?? views.overview;
-    document.querySelectorAll("#nav a").forEach((a) => a.toggleAttribute("aria-current", a.getAttribute("href") === `#${name}`));
+    if (name === "setup" || name === "forgot" || name.startsWith("reset=")) return;
+    document.querySelectorAll("#nav a, .tabbar a").forEach((a) => a.toggleAttribute("aria-current", a.getAttribute("href") === `#${name}`));
+    closeMenu(); window.scrollTo(0, 0);
     try { $("#view").innerHTML = await view(); applyWidths(); }
     catch (err) { $("#view").innerHTML = err.status === 403 ? forbidden(name) : `<p class="empty">Could not load: ${esc(err.message)}</p>`; }
   }
 
   async function start() {
     try { me = await api("/api/me"); } catch { return; }
+    if (me.mfaEnrolmentRequired) return showMfaEnrolment();
+    hideAlt();
     $("#login").hidden = true; $("#app").hidden = false;
     $("#whoami").textContent = `${me.displayName} · ${me.role}`;
     document.querySelectorAll("[data-perm]").forEach((el) => (el.hidden = !me.permissions.includes(el.dataset.perm)));
     route(); refreshBadge();
   }
-  function showLogin() { me = null; $("#app").hidden = true; $("#login").hidden = false; $("#view").innerHTML = ""; }
+  function refreshSetupLink() {
+    fetch("/api/setup/status", { credentials: "same-origin" }).then((r) => r.json()).then((st) => { $("#setupLink").hidden = !st.needed; }).catch(() => {});
+  }
+  function showLogin() { refreshSetupLink(); me = null; $("#app").hidden = true; $("#login").hidden = false; $("#view").innerHTML = ""; if (!alt().hidden && !location.hash.match(/^#(setup|forgot|reset=)/)) hideAlt(); }
   const loginError = (msg) => { $("#loginError").textContent = msg; $("#loginError").hidden = false; };
 
   $("#loginForm").addEventListener("submit", async (e) => {
@@ -395,6 +481,137 @@
     try { await api("/api/auth/logout", { method: "POST" }); } catch { /* already signed out */ }
     showLogin();
   });
-  window.addEventListener("hashchange", route);
-  start();
+  // ---- phone navigation: "More" opens the full menu as a sheet
+  const closeMenu = () => { $("#sidebar").classList.remove("sidebar--open"); $("#moreBtn").setAttribute("aria-expanded", "false"); };
+  $("#moreBtn").addEventListener("click", () => {
+    const open = !$("#sidebar").classList.contains("sidebar--open");
+    $("#sidebar").classList.toggle("sidebar--open", open); $("#moreBtn").setAttribute("aria-expanded", String(open));
+  });
+
+  // ---- screens shown before sign-in: owner setup, forgot password, reset link, forced two-step enrolment
+  const alt = () => $("#authAlt");
+  function showAlt(html) {
+    $("#app").hidden = true; $("#login").hidden = false; $("#loginForm").hidden = true;
+    alt().innerHTML = `<span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Owner Dashboard</span></span><hr class="mbt-divider">${html}`;
+    alt().hidden = false;
+    alt().querySelector("input")?.focus();
+  }
+  function hideAlt() { alt().hidden = true; alt().innerHTML = ""; $("#loginForm").hidden = false; }
+  const back = `<p class="login__links"><a href="#" class="login__link" data-back>Back to sign in</a></p>`;
+  const altError = (msg) => { const el = alt().querySelector(".login__error"); el.textContent = msg; el.hidden = false; };
+  async function post(path, body) {
+    const res = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 429) throw new Error(`Too many attempts. Try again in ${Math.ceil((data.retryAfterSeconds ?? 60) / 60)} minute(s).`);
+    if (!res.ok) throw new Error(data.message || data.issues?.[0]?.message || "Something went wrong.");
+    return data;
+  }
+  const field = (id, text, attrs) => `<label for="${id}" class="mbt-eyebrow mbt-eyebrow--on-dark">${text}</label><input id="${id}" class="mbt-input" ${attrs}>`;
+  const CODE_ATTRS = 'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"';
+
+  let setup = null; // { code, pending, mfaRequired } held in memory only
+  function showSetupCode() {
+    setup = null;
+    showAlt(`<form data-alt="setup-code" class="login__form"><p class="login__lead">Set up the owner account</p>
+      <p class="login__fine">Open your Railway project, then Deployments, then View logs, and copy the code shown under OWNER SETUP. It works once and expires after an hour.</p>
+      ${field("setupCode", "Setup code", 'autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="40" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"')}
+      <button class="mbt-btn mbt-btn--gold" type="submit">Continue</button><p class="login__error" role="alert" hidden></p>${back}</form>`);
+  }
+  function showSetupDetails(r) {
+    showAlt(`<form data-alt="setup-complete" class="login__form"><p class="login__lead">Your owner account</p>
+      ${field("setupName", "Your name", 'autocomplete="name" required minlength="2" maxlength="80"')}
+      ${field("setupEmail", "Email", 'type="email" autocomplete="username" autocapitalize="off" required maxlength="254"')}
+      ${field("setupPassword", "Password (12 characters or more)", 'type="password" autocomplete="new-password" required minlength="12" maxlength="256"')}
+      ${r.mfaRequired ? `<p class="login__lead">Two-step verification</p>
+        <p class="login__fine">Tap the button to add MBT to your authenticator app (for example Apple Passwords, Google Authenticator or 1Password). If it does not open, choose "enter a setup key" in the app and type the key below.</p>
+        ${otpLink(r.otpauthUri)}<p class="secret secret--dark">${esc(r.secret.match(/.{1,4}/g).join(" "))}</p>
+        ${field("setupTotp", "6-digit code from the app", `${CODE_ATTRS} required`)}` : ""}
+      <button class="mbt-btn mbt-btn--gold" type="submit">Create owner account</button><p class="login__error" role="alert" hidden></p>${back}</form>`);
+  }
+  function showForgot() {
+    showAlt(`<form data-alt="forgot" class="login__form"><p class="login__lead">Reset your password</p>
+      <p class="login__fine">Enter your email. If it belongs to an account, a link arrives within a few minutes and works for 30 minutes.</p>
+      ${field("forgotEmail", "Email", 'type="email" autocomplete="username" autocapitalize="off" required maxlength="254"')}
+      <button class="mbt-btn mbt-btn--gold" type="submit">Send reset link</button><p class="login__error" role="alert" hidden></p><p class="login__fine" data-done hidden></p>${back}</form>`);
+  }
+  let resetToken = null;
+  async function showReset(token) {
+    resetToken = token;
+    history.replaceState(null, "", location.pathname); // keep the token out of the address bar and history
+    let info = { valid: false, mfaRequired: false };
+    try { info = await post("/api/auth/password-reset/inspect", { token }); } catch {}
+    if (!info.valid) return showAlt(`<p class="login__lead">This reset link has expired or was already used.</p><p class="login__links"><a href="#forgot" class="login__link">Request a new link</a></p>${back}`);
+    showAlt(`<form data-alt="reset" class="login__form"><p class="login__lead">Choose a new password</p>
+      ${field("resetPassword", "New password (12 characters or more)", 'type="password" autocomplete="new-password" required minlength="12" maxlength="256"')}
+      ${info.mfaRequired ? field("resetTotp", "Authenticator code", `${CODE_ATTRS} required`) : ""}
+      <button class="mbt-btn mbt-btn--gold" type="submit">Save new password</button><p class="login__error" role="alert" hidden></p>${back}</form>`);
+  }
+  async function showMfaEnrolment() {
+    showAlt(`<div class="login__form"><p class="login__lead">Turn on two-step verification</p>
+      <p class="login__fine">Your role needs a 6-digit code from an authenticator app at every sign-in. Confirm your password to begin.</p>
+      <div><button class="mbt-btn mbt-btn--gold" type="button" data-enrol>Begin</button></div><div id="mfaArea"></div>
+      <p class="login__links"><a href="#" class="login__link" data-signout>Sign out</a></p></div>`);
+  }
+
+  alt().addEventListener("click", async (e) => {
+    if (e.target.closest("[data-back]")) { e.preventDefault(); hideAlt(); history.replaceState(null, "", location.pathname); return; }
+    if (e.target.closest("[data-signout]")) { e.preventDefault(); try { await api("/api/auth/logout", { method: "POST" }); } catch {} hideAlt(); showLogin(); return; }
+    if (e.target.closest("[data-enrol]")) {
+      try {
+        const r = await api("/api/me/mfa/enroll", { method: "POST" });
+        e.target.closest("[data-enrol]").hidden = true;
+        $("#mfaArea").innerHTML = `${otpLink(r.otpauthUri)}<p class="login__fine">Or enter this key in the app:</p><p class="secret secret--dark">${esc(r.secret.match(/.{1,4}/g).join(" "))}</p>
+          <form id="mfaConfirmForm" class="login__form"><label class="mbt-eyebrow mbt-eyebrow--on-dark" for="enrolCode">6-digit code</label><input id="enrolCode" class="mbt-input" name="code" ${CODE_ATTRS} required>
+          <button class="mbt-btn mbt-btn--gold" type="submit">Turn on</button></form>`;
+      } catch (err) { if (err.status !== 403) alert(err.message); }
+    }
+  });
+  alt().addEventListener("submit", async (e) => {
+    const kind = e.target.dataset.alt;
+    if (!kind) return;
+    e.preventDefault();
+    const btn = e.target.querySelector("button[type=submit]");
+    btn.disabled = true;
+    try {
+      if (kind === "setup-code") {
+        const code = $("#setupCode").value.trim();
+        const r = await post("/api/setup/begin", { code });
+        setup = { code, pending: r.pending, mfaRequired: r.mfaRequired };
+        return showSetupDetails(r);
+      }
+      if (kind === "setup-complete") {
+        await post("/api/setup/complete", {
+          code: setup.code, displayName: $("#setupName").value.trim(), email: $("#setupEmail").value.trim(), password: $("#setupPassword").value,
+          ...(setup.mfaRequired ? { pending: setup.pending, totp: $("#setupTotp").value.trim() } : {}),
+        });
+        setup = null; hideAlt(); history.replaceState(null, "", location.pathname);
+        return start();
+      }
+      if (kind === "forgot") {
+        const r = await post("/api/auth/password-reset/request", { email: $("#forgotEmail").value.trim() });
+        const done = e.target.querySelector("[data-done]"); done.textContent = r.message; done.hidden = false;
+        return;
+      }
+      if (kind === "reset") {
+        const totp = $("#resetTotp")?.value.trim();
+        await post("/api/auth/password-reset/confirm", { token: resetToken, newPassword: $("#resetPassword").value, ...(totp ? { totp } : {}) });
+        resetToken = null;
+        showAlt(`<p class="login__lead">Password changed.</p><p class="login__fine">All other sessions were signed out. Sign in with your new password.</p>${back}`);
+        return;
+      }
+    } catch (err) { altError(err.message); }
+    finally { if (document.contains(btn)) btn.disabled = false; }
+  });
+
+  function authRoute() {
+    const h = location.hash.slice(1);
+    if (h === "setup") { showSetupCode(); return true; }
+    if (h === "forgot") { showForgot(); return true; }
+    if (h.startsWith("reset=")) { showReset(decodeURIComponent(h.slice(6))); return true; }
+    return false;
+  }
+  window.addEventListener("hashchange", () => (me ? route() : authRoute()));
+  if (!authRoute()) start();
+  // Offer the setup link only while no owner exists.
+  refreshSetupLink();
 })();

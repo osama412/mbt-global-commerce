@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { AuditLog } from "../core/audit.js";
 import { ROLES, type Principal, type Role } from "../core/rbac.js";
-import type { ApiTokenRepository, SessionRecord, SessionRepository, UserRecord, UserRepository } from "../db/repositories.js";
+import type { ApiTokenRepository, OneTimeTokenRepository, SessionRecord, SessionRepository, UserRecord, UserRepository } from "../db/repositories.js";
 import { DEFAULT_SCRYPT, generatePassword, hashPassword, needsRehash, passwordProblems, verifyPassword } from "./passwords.js";
 import { open, seal } from "./secretbox.js";
 import { base32Encode, newTotpSecret, otpauthUri, verifyTotp } from "./totp.js";
@@ -18,6 +18,10 @@ export interface AuthConfig {
   maxFailedLogins: number;
   lockoutMs: number;
   scrypt: typeof DEFAULT_SCRYPT;
+  /** People in these roles must turn on two-step verification before using the dashboard. */
+  mfaRequiredRoles: readonly Role[];
+  passwordResetTtlMs: number;
+  setupCodeTtlMs: number;
 }
 
 export const DEFAULT_AUTH_CONFIG: AuthConfig = {
@@ -27,7 +31,27 @@ export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   maxFailedLogins: 5,
   lockoutMs: 15 * 60_000,
   scrypt: DEFAULT_SCRYPT,
+  mfaRequiredRoles: ["owner", "manager"],
+  passwordResetTtlMs: 30 * 60_000,
+  setupCodeTtlMs: 60 * 60_000,
 };
+
+/** Security emails the auth service triggers. Implemented by the Notifier; all best-effort. */
+export interface AuthNotifications {
+  accountLocked(user: UserRecord): Promise<unknown>;
+  passwordChanged(user: UserRecord): Promise<unknown>;
+  passwordResetLink(user: { email: string; displayName: string }, token: string, minutes: number): Promise<unknown>;
+  ownerSetupCompleted(user: UserRecord): Promise<unknown>;
+}
+
+/** Unambiguous characters for codes a person may copy by hand (no 0/O, 1/I/L). */
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+/** 25 characters from a 31-symbol alphabet: about 124 bits. Shown as five groups of five. */
+export function newSetupCode(): string {
+  const chars = Array.from({ length: 25 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]!);
+  return [0, 5, 10, 15, 20].map((i) => chars.slice(i, i + 5).join("")).join("-");
+}
+export const normalizeSetupCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 export class AuthError extends Error {
   constructor(public readonly code: string, message: string, public readonly status: 400 | 401 | 403 | 404 | 409 = 400) {
@@ -66,6 +90,9 @@ export interface AuthDeps {
   audit: AuditLog;
   /** AES-256 key for TOTP secrets. MFA enrolment is unavailable without it. */
   mfaKey: Buffer | null;
+  /** Owner setup codes and password-reset links. Required for those flows. */
+  oneTimeTokens?: OneTimeTokenRepository;
+  notify?: AuthNotifications;
   now?: () => Date;
   config?: Partial<AuthConfig>;
 }
@@ -132,16 +159,7 @@ export class AuthService {
     const patch: Parameters<UserRepository["update"]>[1] = { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now.toISOString() };
     if (needsRehash(user.passwordHash!, this.config.scrypt)) patch.passwordHash = await hashPassword(input.password, this.config.scrypt);
     const updated = (await users.update(user.id, patch))!;
-
-    const sessionToken = newToken();
-    const session: SessionRecord = {
-      idHash: sha256Hex(sessionToken), userId: user.id, createdAt: now.toISOString(), lastSeenAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + this.config.absoluteTimeoutMs).toISOString(), reauthenticatedAt: now.toISOString(),
-      revokedAt: null, ip: input.ip ?? null, userAgent: input.userAgent?.slice(0, 300) ?? null,
-    };
-    await this.deps.sessions.create(session);
-    await audit.record(user.id, "auth.login", user.id, { ip: input.ip ?? null, mfa: user.mfaEnabled });
-    return { ok: true, sessionToken, session, user: toPublicUser(updated) };
+    return this.startSession(updated, input.ip, input.userAgent);
   }
 
   private async failed(user: UserRecord, reason: string, ip?: string | null) {
@@ -149,6 +167,13 @@ export class AuthService {
     const after = await this.deps.users.recordFailedLogin(user.id, this.config.maxFailedLogins, lockUntil);
     const locked = after?.lockedUntil === lockUntil;
     await this.deps.audit.record(user.id, locked ? "auth.account_locked" : "auth.login_failed", user.id, { reason, ip: ip ?? null });
+    if (locked) this.notify((n) => n.accountLocked(user));
+  }
+
+  /** Fire-and-forget: security emails never block or fail the request. */
+  private notify(fn: (n: AuthNotifications) => Promise<unknown>) {
+    if (!this.deps.notify) return;
+    try { void fn(this.deps.notify).catch(() => undefined); } catch { /* ignore */ }
   }
 
   private async checkTotp(user: UserRecord, code: string): Promise<boolean> {
@@ -193,6 +218,14 @@ export class AuthService {
     return this.deps.mfaKey !== null;
   }
 
+  /**
+   * True when this person must turn on two-step verification before doing anything else.
+   * Enforced only when MFA is available on the server (production refuses to start without it).
+   */
+  mfaEnrolmentRequired(user: UserRecord): boolean {
+    return this.mfaAvailable && !user.isServiceAccount && !user.mfaEnabled && this.config.mfaRequiredRoles.includes(user.role);
+  }
+
   isRecentlyAuthenticated(session: SessionRecord): boolean {
     return this.now().getTime() - Date.parse(session.reauthenticatedAt) < this.config.reauthWindowMs;
   }
@@ -226,6 +259,7 @@ export class AuthService {
     await this.deps.users.update(user.id, { passwordHash: await hashPassword(next, this.config.scrypt), passwordChangedAt: this.nowIso() });
     const revoked = await this.deps.sessions.revokeAllForUser(user.id, this.nowIso(), ctx.session.idHash);
     await this.deps.audit.record(user.id, "auth.password_changed", user.id, { otherSessionsRevoked: revoked });
+    this.notify((n) => n.passwordChanged(user));
   }
 
   private assertPolicy(password: string, email: string | null) {
@@ -253,6 +287,12 @@ export class AuthService {
   }
 
   async disableMfa(ctx: SessionContext, targetUserId = ctx.user.id): Promise<void> {
+    const target = targetUserId === ctx.user.id ? ctx.user : await this.deps.users.findById(targetUserId);
+    if (!target) throw new AuthError("not_found", "User not found.", 404);
+    // Required roles may reset (owner-assisted recovery, then re-enrol at next sign-in) but not opt out themselves.
+    if (targetUserId === ctx.user.id && this.mfaAvailable && this.config.mfaRequiredRoles.includes(target.role)) {
+      throw new AuthError("mfa_required", "Two-step verification is required for your role and cannot be turned off.", 409);
+    }
     await this.deps.users.update(targetUserId, { mfaEnabled: false, mfaSecretEnc: null, mfaLastStep: null });
     await this.deps.audit.record(ctx.user.id, "auth.mfa_disabled", targetUserId);
   }
@@ -347,6 +387,170 @@ export class AuthService {
     const n = await this.deps.sessions.revokeAllForUser(userId, this.nowIso());
     await this.deps.audit.record(actor.id, "user.sessions_revoked", userId, { count: n });
     return n;
+  }
+
+  // ------------------------------------------------------------------ password reset (email link)
+
+  private requireTokens(): OneTimeTokenRepository {
+    if (!this.deps.oneTimeTokens) throw new AuthError("unavailable", "This server is not configured for one-time links.", 409);
+    return this.deps.oneTimeTokens;
+  }
+
+  /**
+   * Email a single-use reset link. Always behaves the same whether or not the email exists,
+   * so the response never reveals which addresses have accounts.
+   */
+  async requestPasswordReset(email: string, ip?: string | null): Promise<void> {
+    const tokens = this.requireTokens();
+    const user = await this.deps.users.findByEmail(email.trim());
+    if (!user || !user.isActive || user.isServiceAccount || !user.email) {
+      await this.deps.audit.record("anonymous", "auth.password_reset_requested", "user", { known: false, ip: ip ?? null });
+      return;
+    }
+    const now = this.now();
+    await tokens.invalidate("password_reset", user.id, now.toISOString()); // only the newest link works
+    const token = newToken();
+    await tokens.create({
+      tokenHash: sha256Hex(token), purpose: "password_reset", userId: user.id,
+      createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + this.config.passwordResetTtlMs).toISOString(),
+    });
+    await this.deps.audit.record(user.id, "auth.password_reset_requested", user.id, { known: true, ip: ip ?? null });
+    const minutes = Math.round(this.config.passwordResetTtlMs / 60_000);
+    this.notify((n) => n.passwordResetLink({ email: user.email!, displayName: user.displayName }, token, minutes));
+  }
+
+  /** Does this reset link still work, and does the account need a 2-step code too? */
+  async inspectPasswordReset(token: string): Promise<{ valid: boolean; mfaRequired: boolean }> {
+    if (!token || token.length > 128) return { valid: false, mfaRequired: false };
+    const rec = await this.requireTokens().peek(sha256Hex(token), "password_reset", this.nowIso());
+    const user = rec?.userId ? await this.deps.users.findById(rec.userId) : undefined;
+    return user && user.isActive ? { valid: true, mfaRequired: user.mfaEnabled } : { valid: false, mfaRequired: false };
+  }
+
+  /**
+   * Set a new password from a reset link. If the account uses two-step verification, the
+   * code is required as well, so a stolen inbox alone cannot take over the account.
+   */
+  async completePasswordReset(input: { token: string; newPassword: string; totp?: string | undefined; ip?: string | null }): Promise<void> {
+    const tokens = this.requireTokens();
+    const invalid = () => new AuthError("invalid_link", "This link is invalid or has expired. Request a new one.", 400);
+    if (!input.token || input.token.length > 128) throw invalid();
+    const hash = sha256Hex(input.token);
+    const rec = await tokens.peek(hash, "password_reset", this.nowIso());
+    const user = rec?.userId ? await this.deps.users.findById(rec.userId) : undefined;
+    if (!rec || !user || !user.isActive) throw invalid();
+    this.assertPolicy(input.newPassword, user.email);
+    if (user.mfaEnabled) {
+      if (!input.totp) throw new AuthError("mfa_required", "Enter the 6-digit code from your authenticator app.", 401);
+      if (!(await this.checkTotp(user, input.totp))) {
+        await this.failed(user, "bad_reset_totp", input.ip);
+        throw new AuthError("invalid_code", "That code is not valid.", 401);
+      }
+    }
+    if (!(await tokens.consume(hash, "password_reset", this.nowIso()))) throw invalid(); // single use, even under races
+    await this.deps.users.update(user.id, {
+      passwordHash: await hashPassword(input.newPassword, this.config.scrypt), passwordChangedAt: this.nowIso(),
+      failedLoginCount: 0, lockedUntil: null,
+    });
+    const revoked = await this.deps.sessions.revokeAllForUser(user.id, this.nowIso());
+    await this.deps.audit.record(user.id, "auth.password_reset_completed", user.id, { sessionsRevoked: revoked, ip: input.ip ?? null });
+    this.notify((n) => n.passwordChanged(user));
+  }
+
+  // ------------------------------------------------------------------ first-owner setup (no terminal needed)
+
+  async setupNeeded(): Promise<boolean> {
+    return (await this.deps.users.countActiveOwners()) === 0;
+  }
+
+  /**
+   * Create a fresh one-time setup code if no owner exists. The caller prints it to the server
+   * log (visible only to whoever controls the hosting account). Returns null when no code is
+   * needed, or when a live code exists and `rotate` is false.
+   */
+  async issueSetupCode(opts: { rotate: boolean }): Promise<{ code: string; expiresAt: string } | null> {
+    const tokens = this.requireTokens();
+    if (!(await this.setupNeeded())) {
+      await tokens.invalidate("setup", null, this.nowIso());
+      return null;
+    }
+    const now = this.now();
+    if (!opts.rotate && (await tokens.hasLive("setup", now.toISOString()))) return null;
+    await tokens.invalidate("setup", null, now.toISOString());
+    const code = newSetupCode();
+    const expiresAt = new Date(now.getTime() + this.config.setupCodeTtlMs).toISOString();
+    await tokens.create({ tokenHash: sha256Hex(normalizeSetupCode(code)), purpose: "setup", userId: null, createdAt: now.toISOString(), expiresAt });
+    await this.deps.audit.record("system", "auth.setup_code_issued", "setup", { expiresAt });
+    return { code, expiresAt };
+  }
+
+  private async liveSetupHash(code: string): Promise<string> {
+    const hash = sha256Hex(normalizeSetupCode(code));
+    const ok = (await this.setupNeeded()) && (await this.requireTokens().peek(hash, "setup", this.nowIso()));
+    if (!ok) throw new AuthError("invalid_setup_code", "That setup code is not valid or has expired. Restart the server to get a new one.", 400);
+    return hash;
+  }
+
+  /**
+   * Step 1: check the setup code and start two-step verification. The new secret is returned
+   * to the browser sealed (encrypted and bound to this setup code), so the server keeps no
+   * half-finished state and the secret cannot be swapped.
+   */
+  async beginOwnerSetup(code: string): Promise<{ secret: string; otpauthUri: string; pending: string; mfaRequired: boolean }> {
+    const hash = await this.liveSetupHash(code);
+    if (!this.deps.mfaKey) return { secret: "", otpauthUri: "", pending: "", mfaRequired: false };
+    const secret = newTotpSecret();
+    return { secret: base32Encode(secret), otpauthUri: otpauthUri(secret, "Owner"), pending: seal(this.deps.mfaKey, secret, `setup:${hash}`), mfaRequired: true };
+  }
+
+  /** Step 2: create the owner with two-step verification on, then sign them in. */
+  async completeOwnerSetup(input: {
+    code: string; email: string; displayName: string; password: string; pending?: string | undefined; totp?: string | undefined;
+    ip?: string | null; userAgent?: string | null;
+  }): Promise<LoginResult & { ok: true }> {
+    const hash = await this.liveSetupHash(input.code);
+    this.assertPolicy(input.password, input.email);
+    let secret: Buffer | null = null;
+    if (this.deps.mfaKey) {
+      try { secret = open(this.deps.mfaKey, input.pending ?? "", `setup:${hash}`); }
+      catch { throw new AuthError("invalid_setup_state", "Setup expired in this browser. Start again with the same code.", 400); }
+      if (!input.totp || verifyTotp(secret, input.totp.trim(), this.now(), null) == null) {
+        throw new AuthError("invalid_code", "That 6-digit code is not valid. Check the time on your phone and try again.", 400);
+      }
+    }
+    if (await this.deps.users.findByEmail(input.email)) throw new AuthError("email_taken", "A user with that email already exists.", 409);
+    // Consume last, after every check passed: a typo does not burn the code; a race has one winner.
+    if (!(await this.requireTokens().consume(hash, "setup", this.nowIso())) || !(await this.setupNeeded())) {
+      throw new AuthError("invalid_setup_code", "That setup code is not valid or has expired.", 400);
+    }
+    const id = randomUUID();
+    const user = await this.deps.users.create({
+      id, email: input.email, displayName: input.displayName, role: "owner",
+      passwordHash: await hashPassword(input.password, this.config.scrypt), passwordChangedAt: this.nowIso(),
+    });
+    if (secret && this.deps.mfaKey) {
+      await this.deps.users.update(id, {
+        mfaSecretEnc: seal(this.deps.mfaKey, secret, `mfa:${id}`), mfaEnabled: true,
+        mfaLastStep: verifyTotp(secret, input.totp!.trim(), this.now(), null),
+      });
+    }
+    await this.requireTokens().invalidate("setup", null, this.nowIso());
+    await this.deps.audit.record("setup", "user.owner_bootstrapped", user.id, { email: user.email, via: "setup_code", mfa: !!secret, ip: input.ip ?? null });
+    this.notify((n) => n.ownerSetupCompleted(user));
+    return this.startSession((await this.deps.users.findById(id))!, input.ip, input.userAgent);
+  }
+
+  private async startSession(user: UserRecord, ip?: string | null, userAgent?: string | null): Promise<LoginResult & { ok: true }> {
+    const now = this.now();
+    const sessionToken = newToken();
+    const session: SessionRecord = {
+      idHash: sha256Hex(sessionToken), userId: user.id, createdAt: now.toISOString(), lastSeenAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + this.config.absoluteTimeoutMs).toISOString(), reauthenticatedAt: now.toISOString(),
+      revokedAt: null, ip: ip ?? null, userAgent: userAgent?.slice(0, 300) ?? null,
+    };
+    await this.deps.sessions.create(session);
+    await this.deps.audit.record(user.id, "auth.login", user.id, { ip: ip ?? null, mfa: user.mfaEnabled });
+    return { ok: true, sessionToken, session, user: toPublicUser(user) };
   }
 
   /** Bootstrap: create the first owner (CLI only). Refuses if an active owner exists unless forced. */

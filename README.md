@@ -33,10 +33,16 @@ Amazon, Walmart and eBay.
 nvm use                 # Node 22
 npm install
 cp .env.example .env    # then set MFA_ENCRYPTION_KEY: openssl rand -hex 32
-npm run check           # typecheck + 213 tests + Shopify Theme Check
-npm run user:create-owner -- --email you@example.com --name "Your Name"   # prints a one-time password
+npm run check           # typecheck + all tests + Shopify Theme Check
 npm run dev             # owner dashboard at http://127.0.0.1:8787 (demo data)
 ```
+
+On first start with no owner, the server log shows an **OWNER SETUP** code. Open the dashboard, choose
+"Set up owner account" and enter it: no terminal command is needed (this is how it works on Railway too).
+`npm run user:create-owner` remains available for local use.
+
+**Deploying from an iPhone:** follow [`docs/deployment-railway.md`](docs/deployment-railway.md). It covers
+Railway with managed PostgreSQL, Resend email, Claude spending limits and Shopify, with monthly costs.
 
 Without `DATABASE_URL`, development uses a local PostgreSQL-compatible database (PGlite) in `.data/`,
 migrated automatically. With `DATABASE_URL`, run `npm run db:migrate` first; the server refuses to start
@@ -55,7 +61,10 @@ shopify theme dev --path apps/storefront-theme --store your-dev-store.myshopify.
 
 | Command | Does |
 |---|---|
-| `npm run dev` / `npm start` | Owner API + dashboard (demo data, localhost only) |
+| `npm run dev` / `npm run start:dev` | Owner API + dashboard from source (demo data, localhost only) |
+| `npm run build` / `npm start` | Compile to `dist/` / run the compiled server (what Railway runs) |
+| `npm run db:migrate:prod` | Apply migrations from the compiled build (Railway pre-deploy step) |
+| `npm run notify:daily` | Email yesterday's summary to the owner (Railway cron: `notify:daily:prod`) |
 | `npm run db:migrate` | Apply pending migrations in `db/migrations/` |
 | `npm run db:seed` | Load demonstration catalog and orders (refused in production) |
 | `npm run user:create-owner -- --email … --name …` | Create the first owner account |

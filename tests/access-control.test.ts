@@ -31,6 +31,8 @@ describe("API access control", () => {
     ["GET", "/api/me"], ["GET", "/api/products"], ["GET", "/api/inventory"], ["GET", "/api/orders"],
     ["GET", "/api/sales/overview"], ["GET", "/api/finance/profit"], ["GET", "/api/marketplaces"],
     ["GET", "/api/approvals"], ["GET", "/api/audit"], ["POST", "/api/ai/inventory-monitor"],
+    ["GET", "/api/ai/usage"], ["GET", "/api/integrations"], ["POST", "/api/integrations/shopify/check"],
+    ["POST", "/api/integrations/shopify/sync"], ["POST", "/api/notifications/daily-summary"],
   ];
 
   it.each(routes)("%s %s requires authentication", async (method, path) => {
@@ -61,6 +63,20 @@ describe("API access control", () => {
     ["manager", "POST", "/api/ai/inventory-monitor", 200],
     ["ai_agent", "GET", "/api/marketplaces", 403],
     ["analyst", "GET", "/api/approvals", 200],
+    ["owner", "GET", "/api/ai/usage", 200],
+    ["analyst", "GET", "/api/ai/usage", 200],
+    ["manager", "GET", "/api/ai/usage", 403],
+    ["ai_agent", "GET", "/api/ai/usage", 403],
+    ["manager", "GET", "/api/integrations", 200],
+    ["ai_agent", "GET", "/api/integrations", 403],
+    ["owner", "POST", "/api/integrations/shopify/check", 200],
+    ["manager", "POST", "/api/integrations/shopify/check", 403],
+    ["manager", "POST", "/api/integrations/shopify/sync", 403],
+    ["ai_agent", "POST", "/api/integrations/shopify/sync", 403],
+    ["owner", "POST", "/api/integrations/shopify/sync", 409], // allowed, but Shopify is not configured
+    ["owner", "POST", "/api/notifications/daily-summary", 200],
+    ["manager", "POST", "/api/notifications/daily-summary", 403],
+    ["ai_agent", "POST", "/api/notifications/daily-summary", 403],
   ];
   it.each(expectations)("%s %s %s -> %i", async (role, method, path, status) => {
     const { call } = await makeApp();

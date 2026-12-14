@@ -1,0 +1,177 @@
+import type { ApprovalRequest } from "../core/approvals.js";
+import { formatCents } from "../core/money.js";
+import type { UserRepository } from "../db/repositories.js";
+import { esc, type Mailer, type SendResult } from "./email.js";
+
+/**
+ * Business notifications for the owner: new approval requests (batched), account lockouts,
+ * password changes, AI budget alerts and the daily summary. Email only; every send is
+ * best-effort and never blocks or fails the action that triggered it.
+ */
+
+export interface NotifierDeps {
+  mailer: Mailer;
+  users: UserRepository;
+  /** Public URL of the dashboard, used in links (e.g. https://mbt-admin.up.railway.app). */
+  publicOrigin: string | undefined;
+  /** Optional override: comma-separated addresses that receive owner alerts. */
+  alertEmails?: string[];
+  /** Batch window for approval notifications. */
+  batchMs?: number;
+  log?: (line: string) => void;
+}
+
+const BRAND = "MBT Global Commerce";
+const fmtUsd = (micro: number) => `$${(micro / 1_000_000).toFixed(2)}`;
+
+function layout(title: string, paragraphs: string[], link?: { href: string; label: string }): { text: string; html: string } {
+  const text = [title, "", ...paragraphs, ...(link ? ["", `${link.label}: ${link.href}`] : []), "", `${BRAND} · owner dashboard`].join("\n");
+  const html = `<!doctype html><html><body style="margin:0;background:#FAF7F2;font-family:Georgia,serif;color:#1C1A17">
+<div style="max-width:560px;margin:0 auto;padding:32px 24px">
+<p style="letter-spacing:.2em;font-size:12px;color:#8A6D3B;margin:0 0 24px">${BRAND.toUpperCase()}</p>
+<h1 style="font-weight:400;font-size:24px;margin:0 0 16px">${esc(title)}</h1>
+${paragraphs.map((p) => `<p style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6;margin:0 0 12px">${esc(p)}</p>`).join("\n")}
+${link ? `<p style="margin:24px 0"><a href="${esc(link.href)}" style="background:#1C1A17;color:#FAF7F2;padding:12px 20px;text-decoration:none;font-family:Arial,sans-serif;font-size:14px">${esc(link.label)}</a></p>` : ""}
+<p style="font-family:Arial,sans-serif;font-size:12px;color:#6B645A;margin-top:32px">Sent by your private owner dashboard. If you did not expect this email, sign in and review Security.</p>
+</div></body></html>`;
+  return { text, html };
+}
+
+export interface DailySummary {
+  date: string;
+  orders: number;
+  revenueCents: number;
+  pendingApprovals: number;
+  lowStock: { sku: string; title: string | undefined; available: number }[];
+  aiSpentMicroUsd: number;
+  aiMonthMicroUsd: number;
+  aiMonthLimitMicroUsd: number;
+}
+
+export class Notifier {
+  private pending: ApprovalRequest[] = [];
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(private readonly deps: NotifierDeps) {}
+
+  get mailerKind() { return this.deps.mailer.kind; }
+
+  private link(hash: string) {
+    return this.deps.publicOrigin ? `${this.deps.publicOrigin.replace(/\/$/, "")}/${hash}` : undefined;
+  }
+
+  /** Active owners' addresses, or ALERT_EMAILS when configured. */
+  async ownerAddresses(): Promise<string[]> {
+    if (this.deps.alertEmails?.length) return this.deps.alertEmails;
+    return (await this.deps.users.list()).filter((u) => u.role === "owner" && u.isActive && u.email).map((u) => u.email!);
+  }
+
+  private async toOwners(tag: string, subject: string, body: { text: string; html: string }): Promise<SendResult> {
+    const to = await this.ownerAddresses();
+    if (!to.length) return { status: "failed", reason: "no owner email" };
+    return this.deliver({ to, subject, tag, ...body });
+  }
+
+  private async deliver(msg: Parameters<Mailer["send"]>[0]): Promise<SendResult> {
+    try {
+      const r = await this.deps.mailer.send(msg);
+      if (r.status === "failed") (this.deps.log ?? console.warn)(`Email "${msg.tag}" not delivered: ${r.reason}`);
+      return r;
+    } catch {
+      (this.deps.log ?? console.warn)(`Email "${msg.tag}" not delivered: unexpected error`);
+      return { status: "failed", reason: "unexpected error" };
+    }
+  }
+
+  // ---------------------------------------------------------------- approvals (batched)
+
+  /** Queue a new approval request; requests within the batch window go out as one email. */
+  approvalRequested(req: ApprovalRequest): void {
+    this.pending.push(req);
+    if (this.timer) return;
+    this.timer = setTimeout(() => { void this.flushApprovals(); }, this.deps.batchMs ?? 60_000);
+    this.timer.unref?.();
+  }
+
+  async flushApprovals(): Promise<SendResult | null> {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    const batch = this.pending.splice(0);
+    if (!batch.length) return null;
+    const lines = batch.slice(0, 20).map((r) =>
+      `• ${r.summary}${r.amountCents != null ? ` (${formatCents(r.amountCents)})` : ""}. ${r.risk} risk, expires ${r.expiresAt.slice(0, 16).replace("T", " ")} UTC`);
+    if (batch.length > 20) lines.push(`…and ${batch.length - 20} more.`);
+    const subject = batch.length === 1 ? "An action is waiting for your approval" : `${batch.length} actions are waiting for your approval`;
+    const link = this.link("#approvals");
+    return this.toOwners("approval_requested", subject, layout(subject, [
+      "Nothing happens until you approve. Review each request in the Approval Center:",
+      ...lines,
+    ], link ? { href: link, label: "Open the Approval Center" } : undefined));
+  }
+
+  // ---------------------------------------------------------------- security
+
+  async accountLocked(user: { email: string | null; displayName: string }): Promise<SendResult> {
+    const link = this.link("#security");
+    return this.toOwners("account_locked", "A dashboard account was locked", layout("A dashboard account was locked", [
+      `The account for ${user.displayName} was locked for 15 minutes after repeated failed sign-in attempts.`,
+      "If this was not expected, review the audit log and consider resetting that person's password.",
+    ], link ? { href: link, label: "Review security" } : undefined));
+  }
+
+  async passwordChanged(user: { email: string | null; displayName: string }): Promise<SendResult> {
+    if (!user.email) return { status: "failed", reason: "no email" };
+    return this.deliver({
+      to: [user.email], tag: "password_changed", subject: "Your password was changed",
+      ...layout("Your password was changed", [
+        `Hello ${user.displayName}, the password for your owner dashboard account was just changed and other devices were signed out.`,
+        "If you did not do this, contact the account owner immediately.",
+      ]),
+    });
+  }
+
+  async passwordResetLink(user: { email: string; displayName: string }, token: string, minutes: number): Promise<SendResult> {
+    // The token travels in the URL fragment, which browsers never send to servers or in Referer headers.
+    const href = this.link(`#reset=${token}`);
+    if (!href) return { status: "failed", reason: "PUBLIC_ORIGIN is not set" };
+    return this.deliver({
+      to: [user.email], tag: "password_reset", subject: "Reset your password",
+      ...layout("Reset your password", [
+        `Hello ${user.displayName}, use the button below to choose a new password. The link works once and expires in ${minutes} minutes.`,
+        "If you did not ask for this, ignore this email; your password stays the same.",
+      ], { href, label: "Choose a new password" }),
+    });
+  }
+
+  async ownerSetupCompleted(user: { email: string | null; displayName: string }): Promise<SendResult> {
+    if (!user.email) return { status: "failed", reason: "no email" };
+    return this.deliver({
+      to: [user.email], tag: "owner_setup", subject: "Your owner account is ready",
+      ...layout("Your owner account is ready", [
+        `Welcome, ${user.displayName}. Your owner account was created with two-step verification.`,
+        "Keep your authenticator app safe: it is required every time you sign in.",
+      ]),
+    });
+  }
+
+  // ---------------------------------------------------------------- AI spend & daily summary
+
+  async aiBudgetAlert(s: { month: { spentMicroUsd: number; limitMicroUsd: number } }): Promise<SendResult> {
+    const link = this.link("#ai-usage");
+    return this.toOwners("ai_budget", "Claude spending reached your alert level", layout("Claude spending reached your alert level", [
+      `This month's Claude usage is ${fmtUsd(s.month.spentMicroUsd)} of your ${fmtUsd(s.month.limitMicroUsd)} limit.`,
+      "When the limit is reached, the AI services pause and run offline until the next month or until you raise the limit.",
+    ], link ? { href: link, label: "View AI usage" } : undefined));
+  }
+
+  async dailySummary(d: DailySummary): Promise<SendResult> {
+    const low = d.lowStock.slice(0, 10).map((s) => `• ${s.title ?? s.sku}: ${s.available} available`);
+    const link = this.link("#overview");
+    return this.toOwners("daily_summary", `Daily summary for ${d.date}`, layout(`Daily summary for ${d.date}`, [
+      `Orders: ${d.orders}. Revenue: ${formatCents(d.revenueCents)}.`,
+      `Approvals waiting for you: ${d.pendingApprovals}.`,
+      low.length ? `Low stock (${d.lowStock.length}):` : "No low-stock alerts.",
+      ...low,
+      `Claude usage: ${fmtUsd(d.aiSpentMicroUsd)} yesterday; ${fmtUsd(d.aiMonthMicroUsd)} of ${fmtUsd(d.aiMonthLimitMicroUsd)} this month.`,
+    ], link ? { href: link, label: "Open the dashboard" } : undefined));
+  }
+}

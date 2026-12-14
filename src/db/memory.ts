@@ -10,6 +10,8 @@ import {
   type ApiTokenRecord, type ApiTokenRepository, type ApprovalPatch, type ApprovalRepository, type AuditRepository,
   type CommerceRepository, type NewUser, type ProductFilter, type RateLimitRepository, type Repositories,
   type SessionRecord, type SessionRepository, type UserPatch, type UserRecord, type UserRepository,
+  type AiRunRecord, type AiUsageRepository, type AiUsageTotals, type OneTimePurpose, type OneTimeTokenRecord,
+  type OneTimeTokenRepository, type WebhookRepository,
 } from "./repositories.js";
 
 /** Serialises async critical sections (the in-memory analogue of a row lock). */
@@ -255,6 +257,84 @@ export class MemoryRateLimits implements RateLimitRepository {
   }
 }
 
+export class MemoryOneTimeTokens implements OneTimeTokenRepository {
+  private items = new Map<string, OneTimeTokenRecord>();
+  private live(t: OneTimeTokenRecord | undefined, purpose: OneTimePurpose, now: string) {
+    return !!t && t.purpose === purpose && !t.usedAt && Date.parse(t.expiresAt) > Date.parse(now);
+  }
+  async create(t: Omit<OneTimeTokenRecord, "usedAt">) {
+    if (this.items.has(t.tokenHash)) throw new Error("duplicate key: token");
+    this.items.set(t.tokenHash, { ...t, usedAt: null });
+  }
+  async consume(tokenHash: string, purpose: OneTimePurpose, now: string) {
+    const t = this.items.get(tokenHash);
+    if (!this.live(t, purpose, now)) return undefined;
+    t!.usedAt = now;
+    return { ...t! };
+  }
+  async peek(tokenHash: string, purpose: OneTimePurpose, now: string) {
+    const t = this.items.get(tokenHash);
+    return this.live(t, purpose, now) ? { ...t! } : undefined;
+  }
+  async invalidate(purpose: OneTimePurpose, userId: string | null, now: string) {
+    let n = 0;
+    for (const t of this.items.values()) {
+      if (t.purpose === purpose && !t.usedAt && (userId === null || t.userId === userId)) { t.usedAt = now; n++; }
+    }
+    return n;
+  }
+  async hasLive(purpose: OneTimePurpose, now: string) {
+    return [...this.items.values()].some((t) => this.live(t, purpose, now));
+  }
+}
+
+const emptyTotals = (): AiUsageTotals => ({ runs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costMicroUsd: 0 });
+const addRun = (t: AiUsageTotals, r: AiRunRecord) => {
+  t.runs++; t.inputTokens += r.inputTokens; t.outputTokens += r.outputTokens;
+  t.cacheReadTokens += r.cacheReadTokens; t.cacheWriteTokens += r.cacheWriteTokens; t.costMicroUsd += r.costMicroUsd;
+};
+
+export class MemoryAiUsage implements AiUsageRepository {
+  private runs: AiRunRecord[] = [];
+  async record(r: Omit<AiRunRecord, "id">) {
+    const rec = { ...r, id: randomUUID() };
+    this.runs.push(rec);
+    return { ...rec };
+  }
+  async totals(since: string, until?: string) {
+    const t = emptyTotals();
+    const from = Date.parse(since), to = until ? Date.parse(until) : Infinity;
+    for (const r of this.runs) { const at = Date.parse(r.createdAt); if (at >= from && at < to) addRun(t, r); }
+    return t;
+  }
+  async breakdown(since: string) {
+    const from = Date.parse(since);
+    const map = new Map<string, { key: string; kind: "service" | "model"; totals: AiUsageTotals }>();
+    for (const r of this.runs) {
+      if (Date.parse(r.createdAt) < from) continue;
+      for (const [kind, key] of [["service", r.service], ["model", r.model]] as const) {
+        const k = `${kind}\u0000${key}`;
+        if (!map.has(k)) map.set(k, { key, kind, totals: emptyTotals() });
+        addRun(map.get(k)!.totals, r);
+      }
+    }
+    return [...map.values()].sort((a, b) => cmp(a.kind, b.kind) || b.totals.costMicroUsd - a.totals.costMicroUsd || cmp(a.key, b.key));
+  }
+  async recent(limit: number) {
+    return [...this.runs].sort((a, b) => cmp(b.createdAt, a.createdAt)).slice(0, limit).map((r) => ({ ...r }));
+  }
+}
+
+export class MemoryWebhooks implements WebhookRepository {
+  private seen = new Set<string>();
+  async recordOnce(source: string, deliveryId: string, _topic: string, _at: string) {
+    const k = `${source}\u0000${deliveryId}`;
+    if (this.seen.has(k)) return false;
+    this.seen.add(k);
+    return true;
+  }
+}
+
 export function memoryRepositories(now: () => Date = () => new Date()): Repositories {
   return {
     commerce: new MemoryCommerce(),
@@ -264,5 +344,8 @@ export function memoryRepositories(now: () => Date = () => new Date()): Reposito
     sessions: new MemorySessions(),
     apiTokens: new MemoryApiTokens(now),
     rateLimits: new MemoryRateLimits(),
+    oneTimeTokens: new MemoryOneTimeTokens(),
+    aiUsage: new MemoryAiUsage(),
+    webhooks: new MemoryWebhooks(),
   };
 }

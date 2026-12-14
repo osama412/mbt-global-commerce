@@ -29,6 +29,19 @@ describe("HTTP security", () => {
     expect(csp).not.toContain("unsafe-eval");
   });
 
+  it("serves the dashboard page, its assets and the installable-app manifest", async () => {
+    const { app } = await makeApp();
+    expect((await app.request("/")).status).toBe(200);
+    for (const [path, type] of [["/static/dashboard.js", "text/javascript"], ["/static/dashboard.css", "text/css"], ["/static/icon.svg", "image/svg+xml"], ["/static/apple-touch-icon.png", "image/png"], ["/static/icon-512.png", "image/png"], ["/manifest.webmanifest", "application/manifest+json"]]) {
+      const res = await app.request(path!);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-type"), path).toContain(type!);
+    }
+    const manifest = await (await app.request("/manifest.webmanifest")).json() as { display: string; icons: { src: string }[] };
+    expect(manifest.display).toBe("standalone");
+    for (const icon of manifest.icons) expect((await app.request(icon.src)).status, icon.src).toBe(200);
+  });
+
   it("static files are served only from the allowlist (no path traversal)", async () => {
     const { loadStaticFiles, createApp } = await import("../src/api/app.js");
     const files = loadStaticFiles();

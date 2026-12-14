@@ -70,6 +70,8 @@ export interface ApprovalServiceOptions {
   ttlHours?: number;
   audit?: AuditLog;
   repo?: ApprovalRepository;
+  /** Called after a request is stored (e.g. to notify the owner). Must not throw. */
+  onRequested?: (req: ApprovalRequest) => void;
 }
 
 /**
@@ -82,8 +84,10 @@ export class ApprovalService {
   private readonly now: () => Date;
   private readonly ttlMs: number;
   readonly audit: AuditLog;
+  private readonly onRequested: ((req: ApprovalRequest) => void) | undefined;
 
   constructor(opts: ApprovalServiceOptions = {}) {
+    this.onRequested = opts.onRequested;
     this.now = opts.now ?? (() => new Date());
     this.ttlMs = (opts.ttlHours ?? 72) * 3_600_000;
     this.repo = opts.repo ?? new MemoryApprovals();
@@ -122,6 +126,7 @@ export class ApprovalService {
     };
     await this.repo.insert(req);
     await this.audit.record(principal.id, "approval.requested", req.id, { action: req.action, amountCents: req.amountCents });
+    try { this.onRequested?.(req); } catch { /* notifications never block a request */ }
     return req;
   }
 

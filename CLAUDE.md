@@ -11,6 +11,8 @@ Instructions for Claude Code when working in this repository.
   `approve`, `reject` or `consume`, or perform the action themselves.
 - Figures (money, margins, stock) are computed in code. Model output may add commentary, never numbers that get used.
 - Third-party text (customers, suppliers, marketplaces) goes to the model wrapped with `untrusted()` from `src/ai/llm.ts`.
+- Every model call goes through `MeteredLlm` (`src/ai/usage.ts`), which records cost and enforces the spending limits.
+- Owner emails go through `Notifier` (`src/notify/notifier.ts`); never email customers from code without an approval.
 - Marketplace writes must remain dry-run unless the `LiveModeGuard` conditions hold (see `docs/marketplaces.md`).
 - Never commit secrets. Credentials come from the environment or a secrets manager; the DB stores only references.
 

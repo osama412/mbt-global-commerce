@@ -59,8 +59,12 @@ function validate(o: ExternalOrder): string | null {
  * order is all-or-nothing and concurrent syncs cannot oversell.
  */
 export async function syncOrders(store: CommerceRepository, adapter: MarketplaceAdapter, sinceIso: string): Promise<SyncResult> {
-  const external = await adapter.fetchOrders(sinceIso);
-  const result: SyncResult = { channel: adapter.channel, fetched: external.length, created: 0, updated: 0, unchanged: 0, issues: [] };
+  return applyExternalOrders(store, adapter.channel, await adapter.fetchOrders(sinceIso));
+}
+
+/** Apply orders that arrived some other way (e.g. a verified webhook). Same rules as syncOrders. */
+export async function applyExternalOrders(store: CommerceRepository, channel: string, external: ExternalOrder[]): Promise<SyncResult> {
+  const result: SyncResult = { channel, fetched: external.length, created: 0, updated: 0, unchanged: 0, issues: [] };
 
   for (const ext of external) {
     const invalid = validate(ext);

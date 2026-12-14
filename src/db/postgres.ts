@@ -7,6 +7,7 @@ import { prepareProductUpsert } from "./product-rules.js";
 import type {
   ApiTokenRecord, ApiTokenRepository, ApprovalPatch, ApprovalRepository, AuditRepository, CommerceRepository,
   NewUser, ProductFilter, RateLimitRepository, Repositories, SessionRecord, SessionRepository, UserPatch, UserRecord, UserRepository,
+  AiRunRecord, AiUsageRepository, AiUsageTotals, OneTimePurpose, OneTimeTokenRecord, OneTimeTokenRepository, WebhookRepository,
 } from "./repositories.js";
 import type { Db, Queryable } from "./sql.js";
 
@@ -521,6 +522,114 @@ export class PostgresRateLimits implements RateLimitRepository {
   async prune(before: string) { await this.q.query("DELETE FROM rate_limits WHERE window_start < $1", [before]); }
 }
 
+function toOneTime(r: Row): OneTimeTokenRecord {
+  return {
+    tokenHash: (r.token_hash as string).trim(), purpose: r.purpose as OneTimePurpose, userId: (r.user_id as string | null) ?? null,
+    createdAt: iso(r.created_at), expiresAt: iso(r.expires_at), usedAt: isoOrNull(r.used_at),
+  };
+}
+
+export class PostgresOneTimeTokens implements OneTimeTokenRepository {
+  constructor(private readonly q: Queryable) {}
+  async create(t: Omit<OneTimeTokenRecord, "usedAt">) {
+    await this.q.query(
+      "INSERT INTO auth_tokens (token_hash, purpose, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)",
+      [t.tokenHash, t.purpose, t.userId, t.createdAt, t.expiresAt],
+    );
+  }
+  async consume(tokenHash: string, purpose: OneTimePurpose, now: string) {
+    const [r] = await this.q.query(
+      `UPDATE auth_tokens SET used_at = $3
+        WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > $3 RETURNING *`,
+      [tokenHash, purpose, now],
+    );
+    return r ? toOneTime(r) : undefined;
+  }
+  async peek(tokenHash: string, purpose: OneTimePurpose, now: string) {
+    const [r] = await this.q.query(
+      "SELECT * FROM auth_tokens WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > $3",
+      [tokenHash, purpose, now],
+    );
+    return r ? toOneTime(r) : undefined;
+  }
+  async invalidate(purpose: OneTimePurpose, userId: string | null, now: string) {
+    const rows = await this.q.query(
+      "UPDATE auth_tokens SET used_at = $3 WHERE purpose = $1 AND used_at IS NULL AND ($2::uuid IS NULL OR user_id = $2) RETURNING token_hash",
+      [purpose, userId, now],
+    );
+    return rows.length;
+  }
+  async hasLive(purpose: OneTimePurpose, now: string) {
+    const [r] = await this.q.query("SELECT 1 FROM auth_tokens WHERE purpose = $1 AND used_at IS NULL AND expires_at > $2 LIMIT 1", [purpose, now]);
+    return !!r;
+  }
+}
+
+const TOTALS_SQL = `count(*)::int AS runs,
+  COALESCE(sum(input_tokens), 0)::bigint AS input_tokens, COALESCE(sum(output_tokens), 0)::bigint AS output_tokens,
+  COALESCE(sum(cache_read_tokens), 0)::bigint AS cache_read_tokens, COALESCE(sum(cache_write_tokens), 0)::bigint AS cache_write_tokens,
+  COALESCE(sum(cost_micro_usd), 0)::bigint AS cost_micro_usd`;
+const toTotals = (r: Row): AiUsageTotals => ({
+  runs: num(r.runs), inputTokens: num(r.input_tokens), outputTokens: num(r.output_tokens),
+  cacheReadTokens: num(r.cache_read_tokens), cacheWriteTokens: num(r.cache_write_tokens), costMicroUsd: num(r.cost_micro_usd),
+});
+function toRun(r: Row): AiRunRecord {
+  return {
+    id: r.id as string, service: r.service as string, model: r.model as string, status: r.status as AiRunRecord["status"],
+    inputTokens: num(r.input_tokens ?? 0), outputTokens: num(r.output_tokens ?? 0),
+    cacheReadTokens: num(r.cache_read_tokens), cacheWriteTokens: num(r.cache_write_tokens),
+    costMicroUsd: num(r.cost_micro_usd), priceKnown: r.price_known as boolean, note: (r.note as string | null) ?? null,
+    createdAt: iso(r.created_at),
+  };
+}
+
+export class PostgresAiUsage implements AiUsageRepository {
+  constructor(private readonly q: Queryable) {}
+  async record(r: Omit<AiRunRecord, "id">) {
+    const [row] = await this.q.query(
+      `INSERT INTO ai_runs (service, model, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                            cost_micro_usd, price_known, note, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
+      [r.service, r.model, r.status, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens,
+        r.costMicroUsd, r.priceKnown, r.note, r.createdAt],
+    );
+    return toRun(row!);
+  }
+  async totals(since: string, until?: string) {
+    const [r] = await this.q.query(
+      `SELECT ${TOTALS_SQL} FROM ai_runs WHERE created_at >= $1 AND ($2::timestamptz IS NULL OR created_at < $2)`,
+      [since, until ?? null],
+    );
+    return toTotals(r!);
+  }
+  async breakdown(since: string) {
+    const rows = await this.q.query(
+      `SELECT * FROM (
+         SELECT 'model' AS kind, model AS key, ${TOTALS_SQL} FROM ai_runs WHERE created_at >= $1 GROUP BY model
+         UNION ALL
+         SELECT 'service' AS kind, service AS key, ${TOTALS_SQL} FROM ai_runs WHERE created_at >= $1 GROUP BY service
+       ) t ORDER BY kind COLLATE "C", cost_micro_usd DESC, key COLLATE "C"`,
+      [since],
+    );
+    return rows.map((r) => ({ kind: r.kind as "service" | "model", key: r.key as string, totals: toTotals(r) }));
+  }
+  async recent(limit: number) {
+    return (await this.q.query("SELECT * FROM ai_runs ORDER BY created_at DESC, id LIMIT $1", [Math.max(1, Math.min(500, limit))])).map(toRun);
+  }
+}
+
+export class PostgresWebhooks implements WebhookRepository {
+  constructor(private readonly q: Queryable) {}
+  async recordOnce(source: string, deliveryId: string, topic: string, at: string) {
+    const rows = await this.q.query(
+      `INSERT INTO webhook_events (source, delivery_id, topic, received_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (source, delivery_id) DO NOTHING RETURNING delivery_id`,
+      [source, deliveryId, topic, at],
+    );
+    return rows.length === 1;
+  }
+}
+
 export function postgresRepositories(db: Db): Repositories {
   return {
     commerce: new PostgresCommerce(db, db),
@@ -530,5 +639,8 @@ export function postgresRepositories(db: Db): Repositories {
     sessions: new PostgresSessions(db),
     apiTokens: new PostgresApiTokens(db),
     rateLimits: new PostgresRateLimits(db),
+    oneTimeTokens: new PostgresOneTimeTokens(db),
+    aiUsage: new PostgresAiUsage(db),
+    webhooks: new PostgresWebhooks(db),
   };
 }

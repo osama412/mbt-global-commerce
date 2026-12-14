@@ -6,8 +6,17 @@
 | People (owner, manager, analyst) | Email + password, optional authenticator code | Session cookie only; the browser script never sees a credential |
 | Service accounts (AI engine, integrations) | `Authorization: Bearer mbt_…` API token | Issued by the owner, shown once, revocable, default expiry 90 days |
 
-Create the first owner with `npm run user:create-owner -- --email … --name …`. Then add everyone else
-under **Users and access** in the dashboard.
+The first owner is created in the browser: when no owner exists, the server prints a one-time
+**setup code** to its log (25 characters, valid 1 hour, single use, stored only as a SHA-256 hash).
+"Set up owner account" asks for the code, enrols two-step verification and creates the owner in one step;
+afterwards the code and the setup screen stop working. Then add everyone else under **Users and access**.
+(`npm run user:create-owner` still works locally.)
+
+## Password reset
+- "Forgot password?" emails a link valid for 30 minutes and usable once (only its hash is stored). The answer
+  is the same whether or not the email exists, and per-email and per-IP limits apply.
+- If the account uses two-step verification, the authenticator code is also required.
+- A reset ends every session, clears any lockout, and emails the owner a notice. Requesting a new link voids older ones.
 
 ## Passwords
 - scrypt (N=2^15, r=8, p=1) with a random salt. The parameters are stored with each hash, so they can be raised later; logins upgrade old hashes.
@@ -26,7 +35,18 @@ Approving or rejecting requests, managing users and turning off two-step verific
 ## Two-step verification (TOTP, RFC 6238)
 - Works with any authenticator app. The secret is encrypted at rest with AES-256-GCM, keyed by `MFA_ENCRYPTION_KEY`, which never goes in the database.
 - One step of clock drift is allowed. A code can't be used twice.
+- **Mandatory for owners and managers** (`mfaRequiredRoles`). Until they enrol, every API call except
+  enrolment, sign-out and `/api/me` answers `403 mfa_enrollment_required`, and they can't turn it off for themselves.
 - An owner can turn it off for a user who lost their device.
+
+## Alerts
+Lockouts, password changes, completed owner setup and AI budget warnings are emailed to the owners
+(or `ALERT_EMAILS`). Email failures never block sign-in.
+
+## Webhooks
+`POST /webhooks/shopify` is outside `/api` (no cookies). Each delivery must carry a valid
+`X-Shopify-Hmac-SHA256` over the raw body (timing-safe comparison) and come from the configured shop;
+deliveries are processed once (`webhook_events`). Order data only updates local orders and stock.
 
 ## Roles
 | Permission | owner | manager | analyst | ai_agent |

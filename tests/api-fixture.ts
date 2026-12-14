@@ -1,4 +1,4 @@
-import { createApp } from "../src/api/app.js";
+import { createApp, loadStaticFiles } from "../src/api/app.js";
 import { RATE_RULES, RateLimiter, type RateRules } from "../src/api/rate-limit.js";
 import { AuthService, type AuthConfig } from "../src/auth/service.js";
 import { hashPassword } from "../src/auth/passwords.js";
@@ -13,6 +13,8 @@ import { ShopifyAdapter } from "../src/marketplaces/adapters/shopify.js";
 import { createAmazonAdapter, createEbayAdapter, createWalmartAdapter } from "../src/marketplaces/adapters/stubs.js";
 import type { StructuredLlm } from "../src/ai/llm.js";
 import { FakeLlm, TEST_SCRYPT } from "./helpers.js";
+import { LogMailer } from "../src/notify/email.js";
+import { Notifier } from "../src/notify/notifier.js";
 
 export type TestRole = "owner" | "manager" | "analyst" | "ai_agent";
 export const PASSWORD = "correct horse battery staple";
@@ -27,6 +29,11 @@ export interface FixtureOptions {
   /** Run against Postgres (PGlite) instead of the in-memory repositories. */
   db?: Db;
   seedOrders?: boolean;
+  /** Build the model from the repositories (e.g. a MeteredLlm over repos.aiUsage). */
+  makeLlm?: (repos: Repositories, now: () => Date) => StructuredLlm;
+  shopify?: ShopifyAdapter;
+  shopifyWebhookSecret?: string;
+  healthCheck?: () => Promise<boolean>;
 }
 
 /**
@@ -39,10 +46,14 @@ export async function makeApp(opts: FixtureOptions = {}) {
   const now = () => clock();
   const repos: Repositories = opts.db ? postgresRepositories(opts.db) : memoryRepositories(now);
   const audit = new AuditLog(repos.audit, now);
-  const approvals = new ApprovalService({ repo: repos.approvals, audit, now });
+  const mailer = new LogMailer({ production: false, log: () => undefined });
+  const notifier = new Notifier({ mailer, users: repos.users, publicOrigin: "https://admin.mbt.test", batchMs: 60_000 });
+  const approvals = new ApprovalService({ repo: repos.approvals, audit, now, onRequested: (r) => notifier.approvalRequested(r) });
   const auth = new AuthService({
-    users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, audit, mfaKey: MFA_KEY, now,
-    config: { scrypt: TEST_SCRYPT, ...opts.auth },
+    users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens, notify: notifier,
+    audit, mfaKey: MFA_KEY, now,
+    // Most suites test other things; mandatory two-step verification has its own tests (opts.auth overrides).
+    config: { scrypt: TEST_SCRYPT, mfaRequiredRoles: [], ...opts.auth },
   });
   const limiter = new RateLimiter(repos.rateLimits, now);
   await seedDemoStore(repos.commerce);
@@ -56,10 +67,12 @@ export async function makeApp(opts: FixtureOptions = {}) {
   const aiToken = (await auth.issueApiToken({ id: users.owner, role: "owner", displayName: "owner" }, AI_AGENT_USER_ID, "tests", null)).token;
 
   const app = createApp({
-    repos, approvals, auth, limiter, llm: opts.llm ?? new FakeLlm(),
-    adapters: [new ShopifyAdapter(null), createAmazonAdapter(), createWalmartAdapter(), createEbayAdapter()],
+    repos, approvals, auth, limiter, llm: opts.makeLlm?.(repos, now) ?? opts.llm ?? new FakeLlm(),
+    adapters: [opts.shopify ?? new ShopifyAdapter(null), createAmazonAdapter(), createWalmartAdapter(), createEbayAdapter()],
+    notifier, shopify: opts.shopify ?? new ShopifyAdapter(null), shopifyWebhookSecret: opts.shopifyWebhookSecret, healthCheck: opts.healthCheck,
     liveConfig: { liveModeEnabled: false, approvedChannels: new Set() },
     dashboardHtml: "<!doctype html><title>dash</title>",
+    staticFiles: loadStaticFiles(),
     rateRules: { ...RATE_RULES, ...opts.rateRules },
     now,
     clientIp: (c) => c.req.header("x-test-ip") ?? "203.0.113.1",
@@ -99,7 +112,7 @@ export async function makeApp(opts: FixtureOptions = {}) {
   }
 
   return {
-    app, repos, approvals, auth, audit, users, aiToken, call, raw, login, cookies,
+    app, repos, approvals, auth, audit, users, aiToken, call, raw, login, cookies, mailer, notifier,
     setClock: (fn: () => Date) => { clock = fn; },
   };
 }

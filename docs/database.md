@@ -118,3 +118,10 @@ erDiagram
 | `rate_limits` | Fixed-window counters shared by all server processes |
 | `product_demand` | Average daily sales and lead time for reorder planning |
 | `schema_migrations` | Applied migration versions |
+
+## Stage 3 tables (migration 003)
+| Table | Purpose |
+|---|---|
+| `auth_tokens` | One-time owner-setup codes and password-reset links: SHA-256 hash only, purpose, expiry, single use (`used_at`) |
+| `ai_runs` (extended) | Tokens in/out, cache read/write tokens, cost in micro-dollars, whether the price was known, status incl. `budget_exceeded` |
+| `webhook_events` | `(source, delivery_id)` of processed webhooks, so repeats are ignored |

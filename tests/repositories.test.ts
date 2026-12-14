@@ -150,4 +150,50 @@ describe.each(backends)("repositories (%s)", (_name, fresh) => {
     await rateLimits.prune(w2);
     expect(await rateLimits.hit("login:1.2.3.4", w1)).toBe(1);
   });
+  it("one-time tokens: single use, expiry, purpose and invalidation", async () => {
+    const { oneTimeTokens, users } = await fresh();
+    const u = await users.create({ email: "reset@x.test", displayName: "R", role: "manager" });
+    const t0 = "2026-12-14T10:00:00.000Z", exp = "2026-12-14T10:30:00.000Z";
+    await oneTimeTokens.create({ tokenHash: "a".repeat(64), purpose: "password_reset", userId: u.id, createdAt: t0, expiresAt: exp });
+    await oneTimeTokens.create({ tokenHash: "b".repeat(64), purpose: "setup", userId: null, createdAt: t0, expiresAt: exp });
+    expect(await oneTimeTokens.consume("a".repeat(64), "setup", t0)).toBeUndefined(); // wrong purpose
+    expect(await oneTimeTokens.peek("a".repeat(64), "password_reset", t0)).toMatchObject({ userId: u.id, usedAt: null });
+    expect(await oneTimeTokens.consume("a".repeat(64), "password_reset", exp)).toBeUndefined(); // expired at the boundary
+    const used = await oneTimeTokens.consume("a".repeat(64), "password_reset", "2026-12-14T10:10:00.000Z");
+    expect(used).toMatchObject({ userId: u.id, usedAt: "2026-12-14T10:10:00.000Z" });
+    expect(await oneTimeTokens.consume("a".repeat(64), "password_reset", "2026-12-14T10:11:00.000Z")).toBeUndefined(); // single use
+    expect(await oneTimeTokens.hasLive("setup", t0)).toBe(true);
+    const results = await Promise.all([1, 2, 3].map(() => oneTimeTokens.consume("b".repeat(64), "setup", t0)));
+    expect(results.filter(Boolean)).toHaveLength(1); // concurrent consumers: exactly one wins
+    await oneTimeTokens.create({ tokenHash: "c".repeat(64), purpose: "password_reset", userId: u.id, createdAt: t0, expiresAt: exp });
+    expect(await oneTimeTokens.invalidate("password_reset", u.id, t0)).toBe(1);
+    expect(await oneTimeTokens.hasLive("password_reset", t0)).toBe(false);
+  });
+
+  it("AI usage: totals by window, breakdown by service and model, recent runs", async () => {
+    const { aiUsage } = await fresh();
+    const run = (service: string, model: string, cost: number, at: string) => aiUsage.record({
+      service, model, status: "succeeded", inputTokens: 100, outputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: 0,
+      costMicroUsd: cost, priceKnown: true, note: null, createdAt: at,
+    });
+    await run("listing", "claude-opus-5-5", 1000, "2026-11-30T23:59:59.000Z");
+    await run("listing", "claude-opus-5-5", 2000, "2026-12-01T00:00:00.000Z");
+    await run("marketing", "claude-opus-4-8", 500, "2026-12-14T09:00:00.000Z");
+    expect(await aiUsage.totals("2026-12-01T00:00:00.000Z")).toEqual({ runs: 2, inputTokens: 200, outputTokens: 20, cacheReadTokens: 10, cacheWriteTokens: 0, costMicroUsd: 2500 });
+    expect((await aiUsage.totals("2026-12-01T00:00:00.000Z", "2026-12-14T00:00:00.000Z")).costMicroUsd).toBe(2000);
+    const b = await aiUsage.breakdown("2026-12-01T00:00:00.000Z");
+    expect(b.map((x) => [x.kind, x.key, x.totals.costMicroUsd])).toEqual([
+      ["model", "claude-opus-5-5", 2000], ["model", "claude-opus-4-8", 500],
+      ["service", "listing", 2000], ["service", "marketing", 500],
+    ]);
+    expect((await aiUsage.recent(2)).map((r) => r.service)).toEqual(["marketing", "listing"]);
+  });
+
+  it("webhook deliveries are recorded once per source", async () => {
+    const { webhooks } = await fresh();
+    const at = "2026-12-14T10:00:00.000Z";
+    expect(await webhooks.recordOnce("shopify", "w1", "orders/create", at)).toBe(true);
+    expect(await webhooks.recordOnce("shopify", "w1", "orders/create", at)).toBe(false);
+    expect(await webhooks.recordOnce("other", "w1", "x", at)).toBe(true);
+  });
 });

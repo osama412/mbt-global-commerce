@@ -2,9 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#1A1A1C">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MBT">
+  <meta name="format-detection" content="telephone=no">
   <title>MBT Owner Dashboard</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/fonts.css">
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/components.css">
@@ -17,7 +26,7 @@
       <span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Owner Dashboard</span></span>
       <hr class="mbt-divider">
       <label for="email" class="mbt-eyebrow mbt-eyebrow--on-dark">Email</label>
-      <input id="email" class="mbt-input" type="email" autocomplete="username" required maxlength="254">
+      <input id="email" class="mbt-input" type="email" autocomplete="username" autocapitalize="off" required maxlength="254">
       <label for="password" class="mbt-eyebrow mbt-eyebrow--on-dark">Password</label>
       <input id="password" class="mbt-input" type="password" autocomplete="current-password" required maxlength="256">
       <div id="totpRow" class="login__totp" hidden>
@@ -26,12 +35,14 @@
       </div>
       <button class="mbt-btn mbt-btn--gold" type="submit">Sign in</button>
       <p id="loginError" class="login__error" role="alert" hidden></p>
+      <p class="login__links"><a href="#forgot" class="login__link">Forgot password?</a><a href="#setup" id="setupLink" class="login__link" hidden>Set up owner account</a></p>
       <p class="login__fine">Private. Activity is recorded in the audit log.</p>
     </form>
+    <div id="authAlt" class="login__card" hidden></div>
   </div>
 
   <div id="app" class="shell" hidden>
-    <aside class="sidebar mbt-on-dark">
+    <aside id="sidebar" class="sidebar mbt-on-dark">
       <span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Owner Dashboard</span></span>
       <nav aria-label="Dashboard">
         <ul id="nav" class="sidebar__nav">
@@ -42,7 +53,9 @@
           <li><a href="#profit">Profit reporting</a></li>
           <li><a href="#marketplaces">Marketplaces</a></li>
           <li><a href="#ai">AI recommendations</a></li>
-          <li><a href="#approvals">Approval center <span id="pendingBadge" class="pill" hidden></span></a></li>
+          <li data-perm="finance:read" hidden><a href="#ai-usage">AI usage and limits</a></li>
+          <li><a href="#approvals">Approval center <span class="pill" data-badge hidden></span></a></li>
+          <li data-perm="marketplaces:read" hidden><a href="#integrations">Connections</a></li>
           <li data-perm="users:manage" hidden><a href="#users">Users and access</a></li>
           <li><a href="#security">Your security</a></li>
         </ul>
@@ -50,9 +63,16 @@
       <div class="sidebar__foot"><p id="whoami" class="mbt-eyebrow mbt-eyebrow--on-dark"></p><button id="logout" class="mbt-btn mbt-btn--outline" type="button">Sign out</button></div>
     </aside>
     <main class="content">
-      <div class="banner" role="note">Development mode: demo data. No live checkout, listings or purchases. Marketplace writes are dry-run.</div>
+      <div class="banner" role="note">No live checkout, listings or purchases. Marketplace writes are dry-run. Anything that spends money waits for your approval.</div>
       <section id="view" aria-live="polite"></section>
     </main>
+    <nav class="tabbar mbt-on-dark" aria-label="Quick navigation">
+      <a href="#overview" class="tabbar__item"><span class="tabbar__icon" aria-hidden="true">◇</span>Overview</a>
+      <a href="#approvals" class="tabbar__item"><span class="tabbar__icon" aria-hidden="true">✓</span>Approvals<span class="pill tabbar__badge" data-badge hidden></span></a>
+      <a href="#orders" class="tabbar__item"><span class="tabbar__icon" aria-hidden="true">▤</span>Orders</a>
+      <a href="#inventory" class="tabbar__item"><span class="tabbar__icon" aria-hidden="true">▦</span>Stock</a>
+      <button id="moreBtn" class="tabbar__item" type="button" aria-controls="sidebar" aria-expanded="false"><span class="tabbar__icon" aria-hidden="true">≡</span>More</button>
+    </nav>
   </div>
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 

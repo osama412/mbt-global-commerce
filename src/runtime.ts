@@ -7,6 +7,10 @@ import { loadMigrations, migrate } from "./db/migrate.js";
 import { postgresRepositories } from "./db/postgres.js";
 import type { Repositories } from "./db/repositories.js";
 import { dbFromEnv, type Db } from "./db/sql.js";
+import { llmFromEnv, type StructuredLlm } from "./ai/llm.js";
+import { MeteredLlm, budgetFromEnv } from "./ai/usage.js";
+import { mailerFromEnv, type Mailer } from "./notify/email.js";
+import { Notifier } from "./notify/notifier.js";
 
 export interface Runtime {
   db: Db;
@@ -15,19 +19,34 @@ export interface Runtime {
   approvals: ApprovalService;
   auth: AuthService;
   limiter: RateLimiter;
+  mailer: Mailer;
+  notifier: Notifier;
+  /** Claude, metered against the AI budget (or offline). */
+  llm: StructuredLlm;
   close(): Promise<void>;
 }
+
+const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
 /** Wire repositories and services for a database. Shared by the server and the CLI scripts. */
 export function buildRuntime(db: Db, env: NodeJS.ProcessEnv, now: () => Date = () => new Date()): Runtime {
   const repos = postgresRepositories(db);
   const audit = new AuditLog(repos.audit, now);
+  const mailer = mailerFromEnv(env);
+  const notifier = new Notifier({ mailer, users: repos.users, publicOrigin: env.PUBLIC_ORIGIN || undefined, alertEmails: list(env.ALERT_EMAILS) });
+  const llm = new MeteredLlm(llmFromEnv(env), {
+    usage: repos.aiUsage, budget: budgetFromEnv(env), now,
+    onAlert: (s) => { void notifier.aiBudgetAlert(s); },
+  });
   return {
-    db, repos, audit,
-    approvals: new ApprovalService({ repo: repos.approvals, audit, now }),
-    auth: new AuthService({ users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, audit, mfaKey: parseKey(env.MFA_ENCRYPTION_KEY), now }),
+    db, repos, audit, mailer, notifier, llm,
+    approvals: new ApprovalService({ repo: repos.approvals, audit, now, onRequested: (r) => notifier.approvalRequested(r) }),
+    auth: new AuthService({
+      users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens,
+      notify: notifier, audit, mfaKey: parseKey(env.MFA_ENCRYPTION_KEY), now,
+    }),
     limiter: new RateLimiter(repos.rateLimits, now),
-    close: () => db.close(),
+    close: async () => { await notifier.flushApprovals().catch(() => undefined); await db.close(); },
   };
 }
 
@@ -42,6 +61,31 @@ export async function pendingMigrations(db: Db): Promise<string[]> {
   ).catch(() => [] as { version: string }[]);
   const done = new Set(rows.map((r) => r.version));
   return loadMigrations().filter((m) => !done.has(m.version)).map((m) => `${m.version}_${m.name}`);
+}
+
+/**
+ * Configuration problems that must stop a production start. Values are never printed,
+ * only the names of the variables to fix.
+ */
+export function productionConfigProblems(env: NodeJS.ProcessEnv): string[] {
+  if (env.NODE_ENV !== "production") return [];
+  const p: string[] = [];
+  if (!env.DATABASE_URL) p.push("DATABASE_URL is required (Railway: reference ${{Postgres.DATABASE_URL}}).");
+  if (!parseKeySafe(env.MFA_ENCRYPTION_KEY)) p.push("MFA_ENCRYPTION_KEY must be set to 32 random bytes (64 hex characters).");
+  const origin = env.PUBLIC_ORIGIN ?? "";
+  if (!/^https:\/\/[^/\s]+$/.test(origin)) p.push("PUBLIC_ORIGIN must be the dashboard's https:// address with no trailing slash.");
+  if (env.COOKIE_SECURE === "false") p.push("COOKIE_SECURE=false is not allowed in production.");
+  if (env.RESEND_API_KEY && !env.EMAIL_FROM) p.push("EMAIL_FROM is required when RESEND_API_KEY is set.");
+  if (env.MARKETPLACE_LIVE_MODE === "true") p.push("MARKETPLACE_LIVE_MODE=true is not allowed yet: live marketplace writes need the owner's approval and a later release.");
+  for (const k of ["AI_MONTHLY_BUDGET_CENTS", "AI_DAILY_BUDGET_CENTS"]) {
+    const v = env[k];
+    if (v !== undefined && v !== "" && !/^\d+$/.test(v)) p.push(`${k} must be a whole number of cents.`);
+  }
+  return p;
+}
+
+function parseKeySafe(raw: string | undefined) {
+  try { return parseKey(raw); } catch { return null; }
 }
 
 export { migrate };

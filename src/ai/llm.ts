@@ -2,9 +2,17 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { z } from "zod";
 
+/** Token counts as billed by the API (see response.usage). */
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
 export type LlmResult<T> =
-  | { status: "ok"; data: T; model: string; inputTokens: number; outputTokens: number }
-  | { status: "refused" | "offline" | "invalid" | "error"; reason: string };
+  | { status: "ok"; data: T; model: string; inputTokens: number; outputTokens: number; usage?: TokenUsage }
+  | { status: "refused" | "offline" | "invalid" | "error" | "budget_exceeded"; reason: string; model?: string; usage?: TokenUsage };
 
 export interface LlmRequest<S extends z.ZodType> {
   /** Short task id for logs, e.g. "listing_generation". */
@@ -58,17 +66,26 @@ export class ClaudeLlm implements StructuredLlm {
         system: `${req.system}\n\n${OPERATING_RULES}`,
         messages: [{ role: "user", content: req.prompt }],
       });
+      // Refused and truncated responses are still billed, so usage is reported on every outcome.
+      const usage: TokenUsage = {
+        inputTokens: response.usage.input_tokens,
+        outputTokens: response.usage.output_tokens,
+        cacheReadTokens: response.usage.cache_read_input_tokens ?? 0,
+        cacheWriteTokens: response.usage.cache_creation_input_tokens ?? 0,
+      };
+      const model = response.model;
       if (response.stop_reason === "refusal") {
-        return { status: "refused", reason: response.stop_details?.explanation ?? "Request declined" };
+        return { status: "refused", reason: response.stop_details?.explanation ?? "Request declined", model, usage };
       }
-      if (response.stop_reason === "max_tokens") return { status: "invalid", reason: "Output truncated" };
-      if (response.parsed_output == null) return { status: "invalid", reason: "Output did not match schema" };
+      if (response.stop_reason === "max_tokens") return { status: "invalid", reason: "Output truncated", model, usage };
+      if (response.parsed_output == null) return { status: "invalid", reason: "Output did not match schema", model, usage };
       return {
         status: "ok",
         data: response.parsed_output as z.infer<S>,
-        model: response.model,
-        inputTokens: response.usage.input_tokens,
-        outputTokens: response.usage.output_tokens,
+        model,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        usage,
       };
     } catch (err) {
       if (err instanceof Anthropic.AuthenticationError) return { status: "error", reason: "Claude authentication failed" };

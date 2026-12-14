@@ -145,6 +145,71 @@ export interface RateLimitRepository {
   prune(before: string): Promise<void>;
 }
 
+export type OneTimePurpose = "setup" | "password_reset";
+
+export interface OneTimeTokenRecord {
+  tokenHash: string;
+  purpose: OneTimePurpose;
+  userId: string | null;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+}
+
+export interface OneTimeTokenRepository {
+  create(t: Omit<OneTimeTokenRecord, "usedAt">): Promise<void>;
+  /** Atomically mark the token used if it exists, has this purpose, is unused and unexpired at `now`. */
+  consume(tokenHash: string, purpose: OneTimePurpose, now: string): Promise<OneTimeTokenRecord | undefined>;
+  /** Read without consuming (still requires unused and unexpired). */
+  peek(tokenHash: string, purpose: OneTimePurpose, now: string): Promise<OneTimeTokenRecord | undefined>;
+  /** Mark every unused token for this purpose (and user, when given) as used. Returns how many. */
+  invalidate(purpose: OneTimePurpose, userId: string | null, now: string): Promise<number>;
+  /** True if an unused, unexpired token for this purpose exists. */
+  hasLive(purpose: OneTimePurpose, now: string): Promise<boolean>;
+}
+
+export type AiRunStatus = "succeeded" | "failed" | "refused" | "offline" | "invalid" | "budget_exceeded";
+
+export interface AiRunRecord {
+  id: string;
+  service: string;
+  model: string;
+  status: AiRunStatus;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Micro-dollars (1 USD = 1,000,000). */
+  costMicroUsd: number;
+  /** False when the model was not in the price table and the most expensive known price was used. */
+  priceKnown: boolean;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface AiUsageTotals {
+  runs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costMicroUsd: number;
+}
+
+export interface AiUsageRepository {
+  record(r: Omit<AiRunRecord, "id">): Promise<AiRunRecord>;
+  /** Totals for runs created at or after `since` (and before `until`, when given). */
+  totals(since: string, until?: string): Promise<AiUsageTotals>;
+  /** Per-service and per-model totals since `since`. */
+  breakdown(since: string): Promise<{ key: string; kind: "service" | "model"; totals: AiUsageTotals }[]>;
+  recent(limit: number): Promise<AiRunRecord[]>;
+}
+
+export interface WebhookRepository {
+  /** Returns true the first time a (source, deliveryId) is seen, false for repeats. */
+  recordOnce(source: string, deliveryId: string, topic: string, at: string): Promise<boolean>;
+}
+
 export interface Repositories {
   commerce: CommerceRepository;
   approvals: ApprovalRepository;
@@ -153,6 +218,9 @@ export interface Repositories {
   sessions: SessionRepository;
   apiTokens: ApiTokenRepository;
   rateLimits: RateLimitRepository;
+  oneTimeTokens: OneTimeTokenRepository;
+  aiUsage: AiUsageRepository;
+  webhooks: WebhookRepository;
 }
 
 /** The AI operations engine's service-account user (created by migration 002). */

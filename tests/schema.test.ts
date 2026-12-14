@@ -128,3 +128,24 @@ describe("authentication schema (migration 002)", () => {
     expect(cols.map((c) => c.column_name)).not.toContain("token");
   });
 });
+
+describe("setup, reset, usage and webhook schema (migration 003)", () => {
+  it("one-time tokens: setup codes have no user, resets need one, expiry after creation", async () => {
+    const [u] = await db.query<{ id: string }>("SELECT id FROM users WHERE role = 'owner' LIMIT 1");
+    await expect(db.query("INSERT INTO auth_tokens (token_hash, purpose, user_id, created_at, expires_at) VALUES ($1, 'setup', $2, now(), now() + interval '1 hour')", ["1".repeat(64), u!.id])).rejects.toThrow(/check constraint/);
+    await expect(db.query("INSERT INTO auth_tokens (token_hash, purpose, created_at, expires_at) VALUES ($1, 'password_reset', now(), now() + interval '1 hour')", ["2".repeat(64)])).rejects.toThrow(/check constraint/);
+    await expect(db.query("INSERT INTO auth_tokens (token_hash, purpose, created_at, expires_at) VALUES ($1, 'setup', now(), now() - interval '1 minute')", ["3".repeat(64)])).rejects.toThrow(/check constraint/);
+    await expect(db.query("INSERT INTO auth_tokens (token_hash, purpose, created_at, expires_at) VALUES ($1, 'invite', now(), now() + interval '1 hour')", ["4".repeat(64)])).rejects.toThrow(/check constraint/);
+  });
+
+  it("AI runs record non-negative cost and a closed set of statuses", async () => {
+    await expect(db.exec("INSERT INTO ai_runs (service, model, status, cost_micro_usd) VALUES ('x', 'm', 'succeeded', -1)")).rejects.toThrow(/check constraint/);
+    await expect(db.exec("INSERT INTO ai_runs (service, model, status) VALUES ('x', 'm', 'maybe')")).rejects.toThrow(/ai_runs_status_check/);
+    await db.exec("INSERT INTO ai_runs (service, model, status) VALUES ('x', 'm', 'budget_exceeded')");
+  });
+
+  it("webhook deliveries are unique per source", async () => {
+    await db.exec("INSERT INTO webhook_events (source, delivery_id, topic, received_at) VALUES ('shopify', 'd1', 'orders/create', now())");
+    await expect(db.exec("INSERT INTO webhook_events (source, delivery_id, topic, received_at) VALUES ('shopify', 'd1', 'orders/create', now())")).rejects.toThrow(/duplicate/);
+  });
+});
