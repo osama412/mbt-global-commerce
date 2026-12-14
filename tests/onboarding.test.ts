@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { base32Decode, totp } from "../src/auth/totp.js";
-import { newSetupCode, normalizeSetupCode } from "../src/auth/service.js";
+import { newSetupCode, normalizeSetupCode, setupTokenProblem } from "../src/auth/service.js";
+import { parseKey } from "../src/auth/secretbox.js";
 import { logSetupCode } from "../src/api/app.js";
 import { freshPostgres } from "./helpers.js";
 import { EMAILS, PASSWORD, makeApp } from "./api-fixture.js";
@@ -42,7 +43,7 @@ describe("first-owner setup from a phone (no terminal)", () => {
     const f = await emptyApp();
     const res = await f.raw("GET", "/api/setup/status");
     const body = await res.json();
-    expect(body).toEqual({ needed: true, mfaRequired: true });
+    expect(body).toEqual({ needed: true, open: true, mfaRequired: true });
     expect(JSON.stringify(body)).not.toMatch(/[A-Z2-9]{5}-[A-Z2-9]{5}/);
     expect(await f.repos.oneTimeTokens.hasLive("setup", T0.toISOString())).toBe(true);
   });
@@ -69,7 +70,7 @@ describe("first-owner setup from a phone (no terminal)", () => {
 
     // single use, and setup is over once an owner exists
     expect((await f.raw("POST", "/api/setup/complete", { body: { ...body, email: "second@mbt.test", totp: totp(secret!, plusMin(1)) } })).status).toBe(400);
-    expect(await (await f.raw("GET", "/api/setup/status")).json()).toEqual({ needed: false, mfaRequired: true });
+    expect(await (await f.raw("GET", "/api/setup/status")).json()).toEqual({ needed: false, open: false, mfaRequired: true });
     expect((await f.raw("POST", "/api/setup/begin", { body: { code: issued.code } })).status).toBe(400);
     expect(f.mailer.sent.map((m) => m.tag)).toContain("owner_setup");
   });
@@ -230,5 +231,66 @@ describe("password reset by email", () => {
     const f = await makeApp();
     const res = await f.raw("POST", "/api/auth/password-reset/request", { body: { email: EMAILS.analyst }, headers: { "Sec-Fetch-Site": "cross-site" } });
     expect(res.status).toBe(403);
+  });
+});
+
+describe("owner setup without secrets in logs (production)", () => {
+  const TOKEN = "tixpe7-Vurqaw-gekbyt"; // the shape of an iPhone strong password
+  const PROD = { setupToken: TOKEN, generateSetupCodes: false };
+
+  it("rejects weak owner-chosen tokens and accepts an iPhone strong password", () => {
+    expect(setupTokenProblem(TOKEN)).toBeNull();
+    expect(setupTokenProblem("short-one")).toMatch(/16/);
+    expect(setupTokenProblem("aaaaaaaabbbbbbbbcccc")).toMatch(/repetitive/);
+  });
+
+  it("uses OWNER_SETUP_TOKEN as the code and never prints anything", async () => {
+    const f = await emptyApp(() => T0, { setup: PROD });
+    const lines: string[] = [];
+    const log = console.log; console.log = (...a: unknown[]) => { lines.push(a.join(" ")); };
+    try {
+      const issued = await f.auth.issueSetupCode({ rotate: true });
+      expect(issued?.provided).toBe(true);
+      expect((await (await f.raw("GET", "/api/setup/status")).json())).toMatchObject({ needed: true, open: true });
+    } finally { console.log = log; }
+    expect(lines.join("\n")).not.toContain(TOKEN);
+    expect(lines.join("\n")).not.toMatch(/OWNER SETUP/);
+
+    const { begin, b, totpNow } = await setupFlow(f, TOKEN.toUpperCase(), T0);
+    expect(begin.status).toBe(200);
+    const done = await f.raw("POST", "/api/setup/complete", { body: { code: TOKEN, email: "founder@mbt.test", displayName: "Founder", password: OWNER_PASSWORD, pending: b.pending, totp: totpNow() } });
+    expect(done.status).toBe(201);
+    // Once the owner exists the token is useless, and the dashboard reminds the owner to delete it.
+    expect((await f.raw("POST", "/api/setup/begin", { body: { code: TOKEN } })).status).toBe(400);
+  });
+
+  it("keeps setup closed in production when no token is set: no random code is generated or logged", async () => {
+    const f = await emptyApp(() => T0, { setup: { generateSetupCodes: false } });
+    expect(await f.auth.issueSetupCode({ rotate: true })).toBeNull();
+    expect(await (await f.raw("GET", "/api/setup/status")).json()).toMatchObject({ needed: true, open: false });
+    expect(await f.repos.oneTimeTokens.hasLive("setup", T0.toISOString())).toBe(false);
+  });
+
+  it("OWNER_EMAIL reserves setup for one address", async () => {
+    const f = await emptyApp(() => T0, { setup: { ...PROD, ownerEmail: "Founder@MBT.test" } });
+    await f.auth.issueSetupCode({ rotate: true });
+    const { b, totpNow } = await setupFlow(f, TOKEN, T0);
+    const body = { code: TOKEN, displayName: "Founder", password: OWNER_PASSWORD, pending: b.pending, totp: totpNow() };
+    const wrong = await f.raw("POST", "/api/setup/complete", { body: { ...body, email: "intruder@example.test" } });
+    expect(wrong.status).toBe(400);
+    expect((await wrong.json()).error).toBe("owner_email_mismatch");
+    expect((await f.raw("POST", "/api/setup/complete", { body: { ...body, email: "founder@mbt.test" } })).status).toBe(201);
+  });
+});
+
+describe("MFA_ENCRYPTION_KEY", () => {
+  it("accepts 64 hex characters, base64, or a long passphrase (stretched, deterministic)", () => {
+    expect(parseKey("ab".repeat(32))!.length).toBe(32);
+    expect(parseKey(Buffer.alloc(32, 7).toString("base64"))!.length).toBe(32);
+    const phrase = "tixpe7-Vurqaw-gekbyt-Mofsu2-hagnyc-dyrXuz";
+    expect(parseKey(phrase)!.equals(parseKey(phrase)!)).toBe(true);
+    expect(parseKey(phrase)!.length).toBe(32);
+    expect(() => parseKey("too-short-passphrase")).toThrow(/40 characters/);
+    expect(() => parseKey("a".repeat(60))).toThrow();
   });
 });

@@ -1,6 +1,8 @@
 import { ApprovalService } from "./core/approvals.js";
+import { EmergencyStop } from "./core/ops.js";
+import { backupPassphraseProblem } from "./ops/backup.js";
 import { AuditLog } from "./core/audit.js";
-import { AuthService } from "./auth/service.js";
+import { AuthService, setupTokenProblem } from "./auth/service.js";
 import { parseKey } from "./auth/secretbox.js";
 import { RateLimiter } from "./api/rate-limit.js";
 import { loadMigrations, migrate } from "./db/migrate.js";
@@ -23,6 +25,7 @@ export interface Runtime {
   notifier: Notifier;
   /** Claude, metered against the AI budget (or offline). */
   llm: StructuredLlm;
+  emergencyStop: EmergencyStop;
   close(): Promise<void>;
 }
 
@@ -34,16 +37,29 @@ export function buildRuntime(db: Db, env: NodeJS.ProcessEnv, now: () => Date = (
   const audit = new AuditLog(repos.audit, now);
   const mailer = mailerFromEnv(env);
   const notifier = new Notifier({ mailer, users: repos.users, publicOrigin: env.PUBLIC_ORIGIN || undefined, alertEmails: list(env.ALERT_EMAILS) });
+  const emergencyStop = new EmergencyStop({
+    repo: repos.ops, audit, now,
+    onChange: (s) => {
+      void (async () => {
+        const who = s.changedBy ? await repos.users.findById(s.changedBy).catch(() => undefined) : undefined;
+        await notifier.emergencyStopChanged(s, who?.displayName ?? "Someone");
+      })().catch(() => undefined);
+    },
+  });
+  const isStopped = () => emergencyStop.isActive();
   const llm = new MeteredLlm(llmFromEnv(env), {
-    usage: repos.aiUsage, budget: budgetFromEnv(env), now,
+    usage: repos.aiUsage, budget: budgetFromEnv(env), now, isStopped,
     onAlert: (s) => { void notifier.aiBudgetAlert(s); },
   });
   return {
-    db, repos, audit, mailer, notifier, llm,
-    approvals: new ApprovalService({ repo: repos.approvals, audit, now, onRequested: (r) => notifier.approvalRequested(r) }),
+    db, repos, audit, mailer, notifier, llm, emergencyStop,
+    approvals: new ApprovalService({ repo: repos.approvals, audit, now, isStopped, onRequested: (r) => notifier.approvalRequested(r) }),
     auth: new AuthService({
       users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens,
       notify: notifier, audit, mfaKey: parseKey(env.MFA_ENCRYPTION_KEY), now,
+      setupToken: env.OWNER_SETUP_TOKEN?.trim() || undefined,
+      generateSetupCodes: env.NODE_ENV !== "production",
+      ownerEmail: env.OWNER_EMAIL?.trim() || undefined,
     }),
     limiter: new RateLimiter(repos.rateLimits, now),
     close: async () => { await notifier.flushApprovals().catch(() => undefined); await db.close(); },
@@ -71,7 +87,12 @@ export function productionConfigProblems(env: NodeJS.ProcessEnv): string[] {
   if (env.NODE_ENV !== "production") return [];
   const p: string[] = [];
   if (!env.DATABASE_URL) p.push("DATABASE_URL is required (Railway: reference ${{Postgres.DATABASE_URL}}).");
-  if (!parseKeySafe(env.MFA_ENCRYPTION_KEY)) p.push("MFA_ENCRYPTION_KEY must be set to 32 random bytes (64 hex characters).");
+  if (!parseKeySafe(env.MFA_ENCRYPTION_KEY)) p.push("MFA_ENCRYPTION_KEY must be set: 64 hex characters, or a random passphrase of at least 40 characters (two iPhone strong passwords joined).");
+  const backupProblem = backupPassphraseProblem(env.BACKUP_PASSPHRASE);
+  if (backupProblem) p.push(backupProblem);
+  const tokenProblem = env.OWNER_SETUP_TOKEN?.trim() ? setupTokenProblem(env.OWNER_SETUP_TOKEN) : null;
+  if (tokenProblem) p.push(tokenProblem);
+  if (env.OWNER_EMAIL?.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(env.OWNER_EMAIL.trim())) p.push("OWNER_EMAIL must be an email address.");
   const origin = env.PUBLIC_ORIGIN ?? "";
   if (!/^https:\/\/[^/\s]+$/.test(origin)) p.push("PUBLIC_ORIGIN must be the dashboard's https:// address with no trailing slash.");
   if (env.COOKIE_SECURE === "false") p.push("COOKIE_SECURE=false is not allowed in production.");

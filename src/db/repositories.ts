@@ -168,7 +168,7 @@ export interface OneTimeTokenRepository {
   hasLive(purpose: OneTimePurpose, now: string): Promise<boolean>;
 }
 
-export type AiRunStatus = "succeeded" | "failed" | "refused" | "offline" | "invalid" | "budget_exceeded";
+export type AiRunStatus = "succeeded" | "failed" | "refused" | "offline" | "invalid" | "budget_exceeded" | "stopped";
 
 export interface AiRunRecord {
   id: string;
@@ -210,6 +210,34 @@ export interface WebhookRepository {
   recordOnce(source: string, deliveryId: string, topic: string, at: string): Promise<boolean>;
 }
 
+export interface EmergencyStopState {
+  active: boolean;
+  reason: string | null;
+  changedBy: string | null;
+  changedAt: string | null;
+}
+
+export type JobStatus = "running" | "succeeded" | "failed" | "skipped";
+export interface JobRunRecord {
+  id: string;
+  job: string;
+  slot: string;
+  status: JobStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  detail: string | null;
+}
+
+/** Emergency stop and scheduled-job bookkeeping. */
+export interface OpsRepository {
+  getStop(): Promise<EmergencyStopState>;
+  setStop(s: { active: boolean; reason: string | null; changedBy: string; changedAt: string }): Promise<void>;
+  /** Start a job run for a slot. Returns null if that slot was already claimed (exactly-once per slot). */
+  claimJob(job: string, slot: string, at: string): Promise<string | null>;
+  finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string): Promise<void>;
+  recentJobs(limit: number): Promise<JobRunRecord[]>;
+}
+
 export interface Repositories {
   commerce: CommerceRepository;
   approvals: ApprovalRepository;
@@ -221,6 +249,7 @@ export interface Repositories {
   oneTimeTokens: OneTimeTokenRepository;
   aiUsage: AiUsageRepository;
   webhooks: WebhookRepository;
+  ops: OpsRepository;
 }
 
 /** The AI operations engine's service-account user (created by migration 002). */

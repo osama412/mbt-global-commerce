@@ -12,7 +12,15 @@ export interface TokenUsage {
 
 export type LlmResult<T> =
   | { status: "ok"; data: T; model: string; inputTokens: number; outputTokens: number; usage?: TokenUsage }
-  | { status: "refused" | "offline" | "invalid" | "error" | "budget_exceeded"; reason: string; model?: string; usage?: TokenUsage };
+  | { status: "refused" | "offline" | "invalid" | "error" | "budget_exceeded" | "stopped"; reason: string; model?: string; usage?: TokenUsage };
+
+/**
+ * Output cap per request (thinking included). Structured answers here are short; the cap also
+ * bounds the worst-case cost that MeteredLlm reserves before each call.
+ */
+export const MAX_OUTPUT_TOKENS = 8000;
+/** A refused attempt can be retried on a fallback model, so a request may be billed up to twice. */
+export const MAX_BILLED_ATTEMPTS = 2;
 
 export interface LlmRequest<S extends z.ZodType> {
   /** Short task id for logs, e.g. "listing_generation". */
@@ -58,7 +66,7 @@ export class ClaudeLlm implements StructuredLlm {
     try {
       const response = await this.client.beta.messages.parse({
         model: this.model,
-        max_tokens: 16000,
+        max_tokens: MAX_OUTPUT_TOKENS,
         // Server-side fallback: if a safety classifier declines, the API retries on a fallback model.
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",

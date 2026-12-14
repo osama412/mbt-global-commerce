@@ -53,6 +53,17 @@ export function newSetupCode(): string {
 }
 export const normalizeSetupCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
+/**
+ * An owner-chosen setup token (OWNER_SETUP_TOKEN) must be long and varied enough to resist guessing
+ * behind the setup rate limit. An iPhone "strong password" (for example abcdef-ghijkl-mnopq1) passes.
+ */
+export function setupTokenProblem(token: string): string | null {
+  const n = normalizeSetupCode(token);
+  if (n.length < 16) return "OWNER_SETUP_TOKEN must have at least 16 letters or digits.";
+  if (new Set(n).size < 8) return "OWNER_SETUP_TOKEN is too repetitive: use a generated strong password.";
+  return null;
+}
+
 export class AuthError extends Error {
   constructor(public readonly code: string, message: string, public readonly status: 400 | 401 | 403 | 404 | 409 = 400) {
     super(message);
@@ -95,6 +106,15 @@ export interface AuthDeps {
   notify?: AuthNotifications;
   now?: () => Date;
   config?: Partial<AuthConfig>;
+  /**
+   * Owner setup without secrets in logs: the owner chooses this token and stores it as a hidden
+   * hosting variable. When set, it is the only setup code and is never printed.
+   */
+  setupToken?: string | undefined;
+  /** Generate a random setup code for the server log when no token is set. Off in production. */
+  generateSetupCodes?: boolean;
+  /** If set, owner setup only accepts this email (OWNER_EMAIL). */
+  ownerEmail?: string | undefined;
 }
 
 export interface SessionContext {
@@ -468,7 +488,14 @@ export class AuthService {
    * log (visible only to whoever controls the hosting account). Returns null when no code is
    * needed, or when a live code exists and `rotate` is false.
    */
-  async issueSetupCode(opts: { rotate: boolean }): Promise<{ code: string; expiresAt: string } | null> {
+  /** Whether owner setup can start: true with an owner-chosen token, or where generated codes are allowed. */
+  get setupTokenConfigured(): boolean { return !!this.deps.setupToken; }
+
+  get setupConfigured(): boolean {
+    return !!this.deps.setupToken || this.deps.generateSetupCodes !== false;
+  }
+
+  async issueSetupCode(opts: { rotate: boolean }): Promise<{ code: string; expiresAt: string; provided: boolean } | null> {
     const tokens = this.requireTokens();
     if (!(await this.setupNeeded())) {
       await tokens.invalidate("setup", null, this.nowIso());
@@ -477,17 +504,19 @@ export class AuthService {
     const now = this.now();
     if (!opts.rotate && (await tokens.hasLive("setup", now.toISOString()))) return null;
     await tokens.invalidate("setup", null, now.toISOString());
-    const code = newSetupCode();
+    const provided = !!this.deps.setupToken;
+    if (!provided && this.deps.generateSetupCodes === false) return null; // production: never invent a code for the log
+    const code = this.deps.setupToken ?? newSetupCode();
     const expiresAt = new Date(now.getTime() + this.config.setupCodeTtlMs).toISOString();
     await tokens.create({ tokenHash: sha256Hex(normalizeSetupCode(code)), purpose: "setup", userId: null, createdAt: now.toISOString(), expiresAt });
-    await this.deps.audit.record("system", "auth.setup_code_issued", "setup", { expiresAt });
-    return { code, expiresAt };
+    await this.deps.audit.record("system", "auth.setup_code_issued", "setup", { expiresAt, source: provided ? "OWNER_SETUP_TOKEN" : "generated" });
+    return { code, expiresAt, provided };
   }
 
   private async liveSetupHash(code: string): Promise<string> {
     const hash = sha256Hex(normalizeSetupCode(code));
     const ok = (await this.setupNeeded()) && (await this.requireTokens().peek(hash, "setup", this.nowIso()));
-    if (!ok) throw new AuthError("invalid_setup_code", "That setup code is not valid or has expired. Restart the server to get a new one.", 400);
+    if (!ok) throw new AuthError("invalid_setup_code", "That setup code is not valid or has expired.", 400);
     return hash;
   }
 
@@ -509,6 +538,9 @@ export class AuthService {
     ip?: string | null; userAgent?: string | null;
   }): Promise<LoginResult & { ok: true }> {
     const hash = await this.liveSetupHash(input.code);
+    if (this.deps.ownerEmail && this.deps.ownerEmail.trim().toLowerCase() !== input.email.trim().toLowerCase()) {
+      throw new AuthError("owner_email_mismatch", "Use the email address set as OWNER_EMAIL on the server.", 400);
+    }
     this.assertPolicy(input.password, input.email);
     let secret: Buffer | null = null;
     if (this.deps.mfaKey) {

@@ -1,4 +1,7 @@
 import { createApp, loadStaticFiles } from "../src/api/app.js";
+import { EmergencyStop } from "../src/core/ops.js";
+import { Scheduler, type JobSpec } from "../src/ops/scheduler.js";
+import type { BackupFile } from "../src/ops/backup.js";
 import { RATE_RULES, RateLimiter, type RateRules } from "../src/api/rate-limit.js";
 import { AuthService, type AuthConfig } from "../src/auth/service.js";
 import { hashPassword } from "../src/auth/passwords.js";
@@ -34,6 +37,10 @@ export interface FixtureOptions {
   shopify?: ShopifyAdapter;
   shopifyWebhookSecret?: string;
   healthCheck?: () => Promise<boolean>;
+  /** Owner-setup options as production wires them (OWNER_SETUP_TOKEN, OWNER_EMAIL, no generated codes). */
+  setup?: { setupToken?: string; generateSetupCodes?: boolean; ownerEmail?: string };
+  jobs?: JobSpec[];
+  backup?: { create: () => Promise<BackupFile>; emailed: boolean };
 }
 
 /**
@@ -48,10 +55,12 @@ export async function makeApp(opts: FixtureOptions = {}) {
   const audit = new AuditLog(repos.audit, now);
   const mailer = new LogMailer({ production: false, log: () => undefined });
   const notifier = new Notifier({ mailer, users: repos.users, publicOrigin: "https://admin.mbt.test", batchMs: 60_000 });
-  const approvals = new ApprovalService({ repo: repos.approvals, audit, now, onRequested: (r) => notifier.approvalRequested(r) });
+  const emergencyStop = new EmergencyStop({ repo: repos.ops, audit, now, onChange: (s) => { void notifier.emergencyStopChanged(s, "Tester"); } });
+  const approvals = new ApprovalService({ repo: repos.approvals, audit, now, isStopped: () => emergencyStop.isActive(), onRequested: (r) => notifier.approvalRequested(r) });
+  const scheduler = new Scheduler({ ops: repos.ops, stop: emergencyStop, jobs: opts.jobs ?? [], now });
   const auth = new AuthService({
     users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens, notify: notifier,
-    audit, mfaKey: MFA_KEY, now,
+    audit, mfaKey: MFA_KEY, now, ...opts.setup,
     // Most suites test other things; mandatory two-step verification has its own tests (opts.auth overrides).
     config: { scrypt: TEST_SCRYPT, mfaRequiredRoles: [], ...opts.auth },
   });
@@ -76,6 +85,7 @@ export async function makeApp(opts: FixtureOptions = {}) {
     rateRules: { ...RATE_RULES, ...opts.rateRules },
     now,
     clientIp: (c) => c.req.header("x-test-ip") ?? "203.0.113.1",
+    emergencyStop, scheduler, backup: opts.backup,
   });
 
   const cookies: Partial<Record<TestRole, string>> = {};
@@ -112,7 +122,7 @@ export async function makeApp(opts: FixtureOptions = {}) {
   }
 
   return {
-    app, repos, approvals, auth, audit, users, aiToken, call, raw, login, cookies, mailer, notifier,
+    app, repos, approvals, auth, audit, users, aiToken, call, raw, login, cookies, mailer, notifier, emergencyStop, scheduler,
     setClock: (fn: () => Date) => { clock = fn; },
   };
 }

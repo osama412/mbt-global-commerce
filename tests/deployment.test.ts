@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { productionConfigProblems } from "../src/runtime.js";
 
@@ -21,6 +22,14 @@ describe("production configuration", () => {
     expect(p.join("\n")).not.toContain("tooshort-secret-value");
   });
 
+  it("checks the owner-setup variables", () => {
+    expect(productionConfigProblems({ ...GOOD, OWNER_SETUP_TOKEN: "tixpe7-Vurqaw-gekbyt", OWNER_EMAIL: "owner@example.com" })).toEqual([]);
+    const p = productionConfigProblems({ ...GOOD, OWNER_SETUP_TOKEN: "password", OWNER_EMAIL: "not-an-email" }).join("\n");
+    expect(p).toMatch(/OWNER_SETUP_TOKEN[\s\S]*OWNER_EMAIL/);
+    expect(p).not.toContain("password\n");
+    expect(productionConfigProblems({ ...GOOD, MFA_ENCRYPTION_KEY: "tixpe7-Vurqaw-gekbyt-Mofsu2-hagnyc-dyrXuz" })).toEqual([]);
+  });
+
   it("development is never blocked", () => {
     expect(productionConfigProblems({})).toEqual([]);
   });
@@ -39,9 +48,24 @@ describe("Railway configuration", () => {
     expect(cfg.deploy.healthcheckPath).toBe("/health");
   });
 
+  it("runs a single instance, because the AI spending reservation is held in memory", () => {
+    expect(cfg.deploy.numReplicas).toBe(1);
+  });
+
   it("contains no secrets or environment values", () => {
     const raw = readFileSync("railway.json", "utf8");
     expect(raw).not.toMatch(/KEY|SECRET|TOKEN|PASSWORD|DATABASE_URL|sk-ant|re_|shpat_/i);
+  });
+
+  it("every environment variable the code reads is documented in .env.example", () => {
+    const example = readFileSync(".env.example", "utf8");
+    const files = readdirSync("src", { recursive: true }).filter((f) => String(f).endsWith(".ts")).map((f) => readFileSync(join("src", String(f)), "utf8"));
+    const read = new Set(files.flatMap((src) => [...src.matchAll(/env\.([A-Z][A-Z0-9_]+)/g)].map((m) => m[1]!)));
+    // Local-only knobs for the CLI and development database.
+    const devOnly = new Set(["AI_ENABLED", "PGLITE_DIR", "OWNER_PASSWORD"]);
+    const missing = [...read].filter((k) => !devOnly.has(k) && !new RegExp(`^${k}=`, "m").test(example));
+    expect(missing).toEqual([]);
+    expect(read.size).toBeGreaterThan(25);
   });
 
   it(".env.example lists every setting the server reads, with no values for secrets", () => {
@@ -51,7 +75,7 @@ describe("Railway configuration", () => {
       "SHOPIFY_CLIENT_SECRET", "SHOPIFY_WEBHOOK_SECRET"]) {
       expect(example, k).toMatch(new RegExp(`^${k}=`, "m"));
     }
-    for (const k of ["MFA_ENCRYPTION_KEY", "RESEND_API_KEY", "ANTHROPIC_API_KEY", "SHOPIFY_CLIENT_SECRET", "SHOPIFY_ADMIN_ACCESS_TOKEN", "SHOPIFY_WEBHOOK_SECRET"]) {
+    for (const k of ["MFA_ENCRYPTION_KEY", "OWNER_SETUP_TOKEN", "BACKUP_PASSPHRASE", "RESEND_API_KEY", "ANTHROPIC_API_KEY", "SHOPIFY_CLIENT_SECRET", "SHOPIFY_ADMIN_ACCESS_TOKEN", "SHOPIFY_WEBHOOK_SECRET"]) {
       expect(example, k).toMatch(new RegExp(`^${k}=$`, "m"));
     }
   });

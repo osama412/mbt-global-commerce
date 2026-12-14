@@ -149,3 +149,22 @@ describe("setup, reset, usage and webhook schema (migration 003)", () => {
     await expect(db.exec("INSERT INTO webhook_events (source, delivery_id, topic, received_at) VALUES ('shopify', 'd1', 'orders/create', now())")).rejects.toThrow(/duplicate/);
   });
 });
+
+describe("emergency stop and scheduled jobs (migration 004)", () => {
+  it("only the emergency_stop switch exists, with a bounded reason", async () => {
+    await db.exec("INSERT INTO ops_flags (key, active, changed_at) VALUES ('emergency_stop', true, now())");
+    await expect(db.exec("INSERT INTO ops_flags (key, active, changed_at) VALUES ('live_mode', true, now())")).rejects.toThrow(/check constraint/);
+    await expect(db.query("UPDATE ops_flags SET reason = $1", ["x".repeat(501)])).rejects.toThrow(/check constraint/);
+  });
+
+  it("a job runs once per slot, with a closed set of statuses", async () => {
+    await db.exec("INSERT INTO job_runs (job, slot, status, started_at) VALUES ('inventory-monitor', 'daily:2026-12-14', 'running', now())");
+    await expect(db.exec("INSERT INTO job_runs (job, slot, status, started_at) VALUES ('inventory-monitor', 'daily:2026-12-14', 'running', now())")).rejects.toThrow(/duplicate/);
+    await expect(db.exec("INSERT INTO job_runs (job, slot, status, started_at) VALUES ('x', 's', 'paused', now())")).rejects.toThrow(/check constraint/);
+    await expect(db.exec("INSERT INTO job_runs (job, slot, status, started_at, finished_at) VALUES ('x', 's2', 'failed', now(), now() - interval '1 hour')")).rejects.toThrow(/check constraint/);
+  });
+
+  it("AI runs can be recorded as stopped", async () => {
+    await db.exec("INSERT INTO ai_runs (service, model, status) VALUES ('x', 'm', 'stopped')");
+  });
+});

@@ -163,6 +163,30 @@ export class Notifier {
     ], link ? { href: link, label: "View AI usage" } : undefined));
   }
 
+  async emergencyStopChanged(s: { active: boolean; reason: string | null; changedBy: string | null }, actorName: string): Promise<SendResult> {
+    const link = this.link("#activity");
+    const title = s.active ? "Emergency stop turned on" : "Operations resumed";
+    return this.toOwners("emergency_stop", title, layout(title, s.active ? [
+      `${actorName} turned on the emergency stop${s.reason ? `: ${s.reason}` : "."}`,
+      "Claude, scheduled jobs and execution of approved actions are paused. Signing in, reading data and deciding approvals still work.",
+      "An owner can resume from the dashboard.",
+    ] : [
+      `${actorName} resumed operations. Scheduled jobs and AI services run again.`,
+    ], link ? { href: link, label: "Open activity" } : undefined));
+  }
+
+  /** Nightly encrypted backup. The passphrase is never in the email; without it the file is unreadable. */
+  async backupReady(file: { filename: string; bytes: Buffer; rows: Record<string, number> }): Promise<SendResult> {
+    const total = Object.values(file.rows).reduce((a, b) => a + b, 0);
+    const body = layout("Your nightly database backup", [
+      `Attached: ${file.filename} (${Math.ceil(file.bytes.length / 1024)} KB, ${total} records).`,
+      "It is encrypted with your BACKUP_PASSPHRASE, which is not in this email. Keep this email; a restore needs the file and the passphrase.",
+    ]);
+    const to = await this.ownerAddresses();
+    if (!to.length) return { status: "failed", reason: "no owner email" };
+    return this.deliver({ to, subject: "Nightly database backup", tag: "backup", ...body, attachments: [{ filename: file.filename, content: file.bytes }] });
+  }
+
   async dailySummary(d: DailySummary): Promise<SendResult> {
     const low = d.lowStock.slice(0, 10).map((s) => `• ${s.title ?? s.sku}: ${s.available} available`);
     const link = this.link("#overview");

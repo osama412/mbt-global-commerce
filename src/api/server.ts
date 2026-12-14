@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import type { Context } from "hono";
@@ -8,6 +7,10 @@ import { createAmazonAdapter, createEbayAdapter, createWalmartAdapter } from "..
 import { liveGuardConfigFromEnv } from "../marketplaces/live-guard.js";
 import { buildRuntime, migrate, openDatabase, pendingMigrations, productionConfigProblems } from "../runtime.js";
 import { createApp, loadDashboardHtml, loadStaticFiles, logSetupCode } from "./app.js";
+import { AI_AGENT, DEFAULT_LIMITS } from "../ai/context.js";
+import { standardJobs } from "../ops/jobs.js";
+import { Scheduler } from "../ops/scheduler.js";
+import { createBackup } from "../ops/backup.js";
 
 try { process.loadEnvFile(); } catch { /* .env is optional */ }
 const env = process.env;
@@ -15,11 +18,8 @@ const production = env.NODE_ENV === "production";
 
 const problems = productionConfigProblems(env);
 if (problems.length) {
-  console.error(`Refusing to start in production:\n  - ${problems.join("\n  - ")}`);
-  if (!env.MFA_ENCRYPTION_KEY) {
-    // For setups without a terminal: a fresh random key, shown only in this private deploy log.
-    console.error(`\nA new random value you can use for MFA_ENCRYPTION_KEY (generated now, never stored):\n\n    ${randomBytes(32).toString("hex")}\n`);
-  }
+  // Names of the variables to fix only: no value, generated or configured, is ever written to the log.
+  console.error(`Refusing to start in production:\n  - ${problems.join("\n  - ")}\nSee docs/deployment-railway.md.`);
   process.exit(1);
 }
 
@@ -44,9 +44,13 @@ if (!production && env.DEMO_DATA !== "false") {
   await seedDemoOrders(rt.repos.commerce);
 }
 
-// First deploy: no owner yet. Print a one-time setup code to the log (Railway: service > Deployments > View logs).
+// First deploy: no owner yet. With OWNER_SETUP_TOKEN the owner already knows the code and nothing is printed.
+// Without it, development prints a random code; production keeps setup closed and says which variable to set.
 const setup = await rt.auth.issueSetupCode({ rotate: true });
-if (setup) logSetupCode(setup);
+if (setup && !setup.provided) logSetupCode(setup);
+else if (setup) console.log("Owner setup is open: use your OWNER_SETUP_TOKEN on the dashboard's \"Set up owner account\" screen.");
+else if (await rt.auth.setupNeeded()) console.warn("Owner setup is closed: set the OWNER_SETUP_TOKEN variable (see docs/deployment-railway.md).");
+else if (env.OWNER_SETUP_TOKEN) console.warn("An owner exists: delete the OWNER_SETUP_TOKEN variable, it is no longer needed.");
 if (!rt.auth.mfaAvailable) console.warn("MFA_ENCRYPTION_KEY is not set: two-step verification is unavailable (development only).");
 
 const shopify = new ShopifyAdapter(shopifyConfigFromEnv(env));
@@ -60,6 +64,27 @@ const clientIp = (c: Context): string => {
   }
   try { return getConnInfo(c).remote.address ?? "unknown"; } catch { return "unknown"; }
 };
+
+const backupPassphrase = env.BACKUP_PASSPHRASE || "";
+// Daily operations run inside this process (Railway keeps it running). SCHEDULER_ENABLED=false turns them off.
+const ai = { llm: rt.llm, store: rt.repos.commerce, approvals: rt.approvals, agent: AI_AGENT, limits: DEFAULT_LIMITS };
+const scheduler = new Scheduler({
+  ops: rt.repos.ops, stop: rt.emergencyStop, log: (l) => console.log(l),
+  jobs: standardJobs({
+    repos: rt.repos, approvals: rt.approvals, ai, notifier: rt.notifier, shopify,
+    extra: backupPassphrase ? [{
+      name: "backup", label: "Encrypted database backup by email", schedule: { dailyAtUtc: "03:00" }, usesAi: false,
+      enabled: () => rt.mailer.kind === "resend",
+      run: async () => {
+        const file = await createBackup(db, backupPassphrase);
+        const sent = await rt.notifier.backupReady(file);
+        if (sent.status === "failed") throw new Error(`Backup made but not emailed: ${sent.reason}`);
+        return `${file.filename}, ${Math.ceil(file.bytes.length / 1024)} KB, emailed.`;
+      },
+    }] : [],
+  }),
+});
+if (env.SCHEDULER_ENABLED !== "false") scheduler.start();
 
 const app = createApp({
   repos: rt.repos,
@@ -78,6 +103,9 @@ const app = createApp({
   publicOrigin: env.PUBLIC_ORIGIN || undefined,
   clientIp,
   healthCheck: async () => { await db.query("SELECT 1"); return true; },
+  emergencyStop: rt.emergencyStop,
+  scheduler,
+  backup: backupPassphrase ? { create: () => createBackup(db, backupPassphrase), emailed: rt.mailer.kind === "resend" } : undefined,
 });
 
 const port = Number(env.PORT ?? 8787);
@@ -87,5 +115,5 @@ serve({ fetch: app.fetch, port, hostname }, () => {
 });
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
-  process.on(sig, () => { void rt.close().finally(() => process.exit(0)); });
+  process.on(sig, () => { scheduler.stopTimer(); void rt.close().finally(() => process.exit(0)); });
 }

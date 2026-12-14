@@ -125,3 +125,10 @@ erDiagram
 | `auth_tokens` | One-time owner-setup codes and password-reset links: SHA-256 hash only, purpose, expiry, single use (`used_at`) |
 | `ai_runs` (extended) | Tokens in/out, cache read/write tokens, cost in micro-dollars, whether the price was known, status incl. `budget_exceeded` |
 | `webhook_events` | `(source, delivery_id)` of processed webhooks, so repeats are ignored |
+
+## Stage 4 tables (migration 004)
+| Table | Purpose |
+|---|---|
+| `ops_flags` | The emergency stop: `active`, `reason`, who changed it and when (one row, key `emergency_stop`) |
+| `job_runs` | One row per scheduled job and time slot; `UNIQUE (job, slot)` makes each run happen once; status, start/finish, detail |
+| `ai_runs` (extended) | Status may also be `stopped` (call refused during an emergency stop) |

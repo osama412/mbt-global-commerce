@@ -5,6 +5,7 @@
   },
   "deploy": {
     "startCommand": "npm start",
+    "numReplicas": 1,
     "preDeployCommand": [
       "npm run db:migrate:prod"
     ],

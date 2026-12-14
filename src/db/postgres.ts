@@ -8,6 +8,7 @@ import type {
   ApiTokenRecord, ApiTokenRepository, ApprovalPatch, ApprovalRepository, AuditRepository, CommerceRepository,
   NewUser, ProductFilter, RateLimitRepository, Repositories, SessionRecord, SessionRepository, UserPatch, UserRecord, UserRepository,
   AiRunRecord, AiUsageRepository, AiUsageTotals, OneTimePurpose, OneTimeTokenRecord, OneTimeTokenRepository, WebhookRepository,
+  EmergencyStopState, JobRunRecord, JobStatus, OpsRepository,
 } from "./repositories.js";
 import type { Db, Queryable } from "./sql.js";
 
@@ -630,6 +631,40 @@ export class PostgresWebhooks implements WebhookRepository {
   }
 }
 
+export class PostgresOps implements OpsRepository {
+  constructor(private readonly q: Queryable) {}
+  async getStop(): Promise<EmergencyStopState> {
+    const [r] = await this.q.query<Row>("SELECT * FROM ops_flags WHERE key = 'emergency_stop'");
+    return r ? { active: r.active as boolean, reason: (r.reason as string | null) ?? null, changedBy: (r.changed_by as string | null) ?? null, changedAt: isoOrNull(r.changed_at) }
+      : { active: false, reason: null, changedBy: null, changedAt: null };
+  }
+  async setStop(s: { active: boolean; reason: string | null; changedBy: string; changedAt: string }) {
+    await this.q.query(
+      `INSERT INTO ops_flags (key, active, reason, changed_by, changed_at) VALUES ('emergency_stop', $1, $2, $3, $4)
+       ON CONFLICT (key) DO UPDATE SET active = EXCLUDED.active, reason = EXCLUDED.reason, changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at`,
+      [s.active, s.reason?.slice(0, 500) ?? null, s.changedBy, s.changedAt],
+    );
+  }
+  async claimJob(job: string, slot: string, at: string) {
+    const rows = await this.q.query<{ id: string }>(
+      `INSERT INTO job_runs (job, slot, status, started_at) VALUES ($1, $2, 'running', $3)
+       ON CONFLICT (job, slot) DO NOTHING RETURNING id::text AS id`,
+      [job, slot, at],
+    );
+    return rows[0]?.id ?? null;
+  }
+  async finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string) {
+    await this.q.query("UPDATE job_runs SET status = $2, detail = $3, finished_at = $4 WHERE id = $1::bigint", [id, status, detail?.slice(0, 2000) ?? null, at]);
+  }
+  async recentJobs(limit: number): Promise<JobRunRecord[]> {
+    const rows = await this.q.query<Row>("SELECT * FROM job_runs ORDER BY started_at DESC, id DESC LIMIT $1", [Math.max(1, Math.min(500, limit))]);
+    return rows.map((r) => ({
+      id: String(r.id), job: r.job as string, slot: r.slot as string, status: r.status as JobStatus,
+      startedAt: iso(r.started_at), finishedAt: isoOrNull(r.finished_at), detail: (r.detail as string | null) ?? null,
+    }));
+  }
+}
+
 export function postgresRepositories(db: Db): Repositories {
   return {
     commerce: new PostgresCommerce(db, db),
@@ -642,5 +677,6 @@ export function postgresRepositories(db: Db): Repositories {
     oneTimeTokens: new PostgresOneTimeTokens(db),
     aiUsage: new PostgresAiUsage(db),
     webhooks: new PostgresWebhooks(db),
+    ops: new PostgresOps(db),
   };
 }

@@ -33,6 +33,8 @@ describe("API access control", () => {
     ["GET", "/api/approvals"], ["GET", "/api/audit"], ["POST", "/api/ai/inventory-monitor"],
     ["GET", "/api/ai/usage"], ["GET", "/api/integrations"], ["POST", "/api/integrations/shopify/check"],
     ["POST", "/api/integrations/shopify/sync"], ["POST", "/api/notifications/daily-summary"],
+    ["GET", "/api/ops"], ["POST", "/api/ops/emergency-stop"], ["POST", "/api/ops/resume"], ["GET", "/api/activity"],
+    ["POST", "/api/backups/download"],
   ];
 
   it.each(routes)("%s %s requires authentication", async (method, path) => {
@@ -63,6 +65,17 @@ describe("API access control", () => {
     ["manager", "POST", "/api/ai/inventory-monitor", 200],
     ["ai_agent", "GET", "/api/marketplaces", 403],
     ["analyst", "GET", "/api/approvals", 200],
+    ["owner", "GET", "/api/activity", 200],
+    ["manager", "GET", "/api/activity", 403],
+    ["analyst", "GET", "/api/activity", 403],
+    ["ai_agent", "GET", "/api/activity", 403],
+    ["analyst", "GET", "/api/ops", 200],
+    ["ai_agent", "GET", "/api/ops", 403],
+    ["analyst", "POST", "/api/ops/emergency-stop", 403],
+    ["ai_agent", "POST", "/api/ops/emergency-stop", 403],
+    ["manager", "POST", "/api/ops/resume", 403],
+    ["analyst", "POST", "/api/ops/resume", 403],
+    ["ai_agent", "POST", "/api/ops/resume", 403],
     ["owner", "GET", "/api/ai/usage", 200],
     ["analyst", "GET", "/api/ai/usage", 200],
     ["manager", "GET", "/api/ai/usage", 403],

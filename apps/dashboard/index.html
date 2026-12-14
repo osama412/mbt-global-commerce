@@ -56,13 +56,15 @@
           <li data-perm="finance:read" hidden><a href="#ai-usage">AI usage and limits</a></li>
           <li><a href="#approvals">Approval center <span class="pill" data-badge hidden></span></a></li>
           <li data-perm="marketplaces:read" hidden><a href="#integrations">Connections</a></li>
+          <li data-perm="audit:read" hidden><a href="#activity">Activity and schedule</a></li>
           <li data-perm="users:manage" hidden><a href="#users">Users and access</a></li>
           <li><a href="#security">Your security</a></li>
         </ul>
       </nav>
-      <div class="sidebar__foot"><p id="whoami" class="mbt-eyebrow mbt-eyebrow--on-dark"></p><button id="logout" class="mbt-btn mbt-btn--outline" type="button">Sign out</button></div>
+      <div class="sidebar__foot"><button id="stopBtn" class="mbt-btn stop-btn" type="button" data-perm="ops:stop" hidden>Emergency stop</button><p id="whoami" class="mbt-eyebrow mbt-eyebrow--on-dark"></p><button id="logout" class="mbt-btn mbt-btn--outline" type="button">Sign out</button></div>
     </aside>
     <main class="content">
+      <div id="stopBanner" class="stop-banner" role="alert" hidden></div>
       <div class="banner" role="note">No live checkout, listings or purchases. Marketplace writes are dry-run. Anything that spends money waits for your approval.</div>
       <section id="view" aria-live="polite"></section>
     </main>

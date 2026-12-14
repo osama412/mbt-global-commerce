@@ -196,4 +196,22 @@ describe.each(backends)("repositories (%s)", (_name, fresh) => {
     expect(await webhooks.recordOnce("shopify", "w1", "orders/create", at)).toBe(false);
     expect(await webhooks.recordOnce("other", "w1", "x", at)).toBe(true);
   });
+
+  it("emergency stop switch and once-per-slot job claims", async () => {
+    const { ops } = await fresh();
+    expect(await ops.getStop()).toEqual({ active: false, reason: null, changedBy: null, changedAt: null });
+    await ops.setStop({ active: true, reason: "check supplier", changedBy: "u1", changedAt: "2026-12-14T10:00:00.000Z" });
+    expect(await ops.getStop()).toEqual({ active: true, reason: "check supplier", changedBy: "u1", changedAt: "2026-12-14T10:00:00.000Z" });
+    await ops.setStop({ active: false, reason: null, changedBy: "u2", changedAt: "2026-12-14T11:00:00.000Z" });
+    expect((await ops.getStop()).active).toBe(false);
+
+    const [a, b] = await Promise.all([ops.claimJob("j", "daily:1", "2026-12-14T06:00:00.000Z"), ops.claimJob("j", "daily:1", "2026-12-14T06:00:00.000Z")]);
+    expect([a, b].filter(Boolean)).toHaveLength(1); // concurrent claims: exactly one winner
+    const id = (a ?? b)!;
+    await ops.finishJob(id, "succeeded", "ok", "2026-12-14T06:01:00.000Z");
+    expect(await ops.claimJob("j", "daily:2", "2026-12-15T06:00:00.000Z")).not.toBeNull();
+    const recent = await ops.recentJobs(10);
+    expect(recent.map((r) => r.slot)).toEqual(["daily:2", "daily:1"]);
+    expect(recent[1]).toMatchObject({ job: "j", status: "succeeded", detail: "ok", finishedAt: "2026-12-14T06:01:00.000Z" });
+  });
 });

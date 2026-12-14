@@ -6,10 +6,12 @@
 | People (owner, manager, analyst) | Email + password, optional authenticator code | Session cookie only; the browser script never sees a credential |
 | Service accounts (AI engine, integrations) | `Authorization: Bearer mbt_…` API token | Issued by the owner, shown once, revocable, default expiry 90 days |
 
-The first owner is created in the browser: when no owner exists, the server prints a one-time
-**setup code** to its log (25 characters, valid 1 hour, single use, stored only as a SHA-256 hash).
-"Set up owner account" asks for the code, enrols two-step verification and creates the owner in one step;
-afterwards the code and the setup screen stop working. Then add everyone else under **Users and access**.
+The first owner is created in the browser. In production the owner chooses a **setup token** (at least
+16 characters) and stores it in the `OWNER_SETUP_TOKEN` variable; the server keeps only its SHA-256 hash and
+never prints it or any generated code. With no token set, setup stays closed. If `OWNER_EMAIL` is set, only
+that address can become the owner. (In development a random code is printed to the log instead.)
+"Set up owner account" asks for the token, enrols two-step verification and creates the owner in one step;
+afterwards setup closes and the dashboard reminds the owner to delete the variable. Then add everyone else under **Users and access**.
 (`npm run user:create-owner` still works locally.)
 
 ## Password reset
@@ -40,7 +42,7 @@ Approving or rejecting requests, managing users and turning off two-step verific
 - An owner can turn it off for a user who lost their device.
 
 ## Alerts
-Lockouts, password changes, completed owner setup and AI budget warnings are emailed to the owners
+Lockouts, password changes, completed owner setup, emergency stop changes and AI budget warnings are emailed to the owners
 (or `ALERT_EMAILS`). Email failures never block sign-in.
 
 ## Webhooks
@@ -77,6 +79,17 @@ or same-site, or when `Origin` differs from the host (or from `PUBLIC_ORIGIN` be
 
 Counters are kept in PostgreSQL, so they hold across server processes. Behind a reverse proxy, set
 `TRUST_PROXY=true` so the client IP comes from the proxy's `X-Forwarded-For` entry.
+
+## Emergency stop
+The red **Emergency stop** button (owner or manager) immediately blocks Claude calls, scheduled jobs, the
+`/api/ai/*` routes (HTTP 423) and execution of approved actions. Only the owner can resume, after step-up.
+If the stop flag cannot be read, the system treats itself as stopped. Every change is emailed and audited.
+
+## Backups
+`BACKUP_PASSPHRASE` turns on a nightly encrypted backup (AES-256-GCM, scrypt-derived key, random salt) emailed
+to the owner, and an owner-only download (step-up, audited). Sessions, login tokens and rate-limit counters
+are not included. Restore with `npm run db:restore`. The full pre-deployment review is in
+[`security-review.md`](security-review.md).
 
 ## Audit
 Sign-ins, failures, lockouts, re-authentication, every user and token change, and every approval step go

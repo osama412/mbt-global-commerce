@@ -12,6 +12,8 @@ Instructions for Claude Code when working in this repository.
 - Figures (money, margins, stock) are computed in code. Model output may add commentary, never numbers that get used.
 - Third-party text (customers, suppliers, marketplaces) goes to the model wrapped with `untrusted()` from `src/ai/llm.ts`.
 - Every model call goes through `MeteredLlm` (`src/ai/usage.ts`), which records cost and enforces the spending limits.
+- Anything that spends money or runs unattended must respect the emergency stop (`EmergencyStop` in `src/core/ops.ts`);
+  scheduled work goes through `Scheduler` (`src/ops/scheduler.ts`) so it is recorded in `job_runs`.
 - Owner emails go through `Notifier` (`src/notify/notifier.ts`); never email customers from code without an approval.
 - Marketplace writes must remain dry-run unless the `LiveModeGuard` conditions hold (see `docs/marketplaces.md`).
 - Never commit secrets. Credentials come from the environment or a secrets manager; the DB stores only references.
@@ -37,5 +39,5 @@ Instructions for Claude Code when working in this repository.
 - Voice: refined, understated, no exclamation marks, no claims of affiliation with other brands.
 
 ## Layout
-`src/core` domain, `src/ai` Claude services, `src/marketplaces` integrations, `src/api` HTTP, `src/db` persistence,
+`src/core` domain, `src/ai` Claude services, `src/marketplaces` integrations, `src/api` HTTP, `src/db` persistence, `src/ops` scheduler/jobs/backups,
 `apps/storefront-theme` Shopify theme, `apps/dashboard` owner UI, `prototype/` static mockups, `docs/` documentation.

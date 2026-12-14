@@ -15,6 +15,7 @@ export interface EmailMessage {
   html?: string;
   /** Short label for logs and the provider dashboard, e.g. "password_reset". */
   tag: string;
+  attachments?: { filename: string; content: Buffer }[];
 }
 
 export type SendResult = { status: "sent"; id: string } | { status: "logged" } | { status: "failed"; reason: string };
@@ -62,6 +63,7 @@ export class ResendMailer implements Mailer {
         body: JSON.stringify({
           from: this.cfg.from, to, subject: msg.subject.slice(0, 200), text: msg.text,
           ...(msg.html ? { html: msg.html } : {}),
+          ...(msg.attachments?.length ? { attachments: msg.attachments.map((a) => ({ filename: a.filename, content: a.content.toString("base64") })) } : {}),
           tags: [{ name: "category", value: msg.tag.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) }],
         }),
         signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 10_000),

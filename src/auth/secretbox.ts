@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 
 /**
  * AES-256-GCM for small secrets at rest (TOTP seeds). The key comes from the
@@ -7,9 +7,12 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
  */
 export function parseKey(raw: string | undefined): Buffer | null {
   if (!raw) return null;
-  const key = /^[0-9a-f]{64}$/i.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
-  if (key.length !== 32) throw new Error("MFA_ENCRYPTION_KEY must be 32 bytes (64 hex chars or base64)");
-  return key;
+  if (/^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, "hex");
+  if (/^[A-Za-z0-9+/]{43}=$/.test(raw)) return Buffer.from(raw, "base64");
+  // A long passphrase (e.g. two iPhone strong passwords joined) works too: stretched with scrypt.
+  // Changing the passphrase later makes existing two-step secrets unreadable, like changing the key.
+  if (raw.length >= 40 && new Set(raw).size >= 12) return scryptSync(raw.normalize("NFC"), "mbt-mfa-key-v1", 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  throw new Error("MFA_ENCRYPTION_KEY must be 64 hex characters, or a random passphrase of at least 40 characters");
 }
 
 export function seal(key: Buffer, plaintext: Buffer, aad = "mbt"): string {

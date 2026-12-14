@@ -57,15 +57,27 @@ Legend: ✅ done and tested · 🟡 built, not yet connected to a real service �
 - ⬜ Configure menus (`main-menu`, `footer`, `customer-care`), collections, Search & Discovery filters
 - ⬜ Paste reviewed policy texts into Settings → Policies
 - ⬜ Implement approved Shopify writes (`productSet`, `inventorySetQuantities`) behind `LiveModeGuard`
-- ⬜ Scheduled jobs: order sync (15 min), inventory monitor (daily), financial report (daily)
+- ✅ Scheduled jobs: order sync (15 min), inventory monitor (daily), financial report (daily)
 
-## Stage 4: Marketplaces
+## Stage 4: Deployment preparation (this stage)
+- ✅ Owner setup with an owner-chosen `OWNER_SETUP_TOKEN`; nothing secret printed in production logs; optional `OWNER_EMAIL` binding
+- ✅ `MFA_ENCRYPTION_KEY` accepts a long passphrase (no terminal needed to generate it)
+- ✅ Scheduler with exactly-once slots, activity log and job history in the dashboard
+- ✅ Emergency stop (owner or manager) and resume (owner, with step-up); fails closed; emailed and audited
+- ✅ Claude spending limits hardened: worst-case reservation, output cap, single construction path, one replica
+- ✅ Supplier evaluation (scored in code, Claude can only lower the verdict) feeding `supplier_onboard` approvals
+- ✅ Encrypted nightly backup by email, on-demand download, restore command
+- ✅ iPhone deployment guide with every variable; marketplace roadmap with fees; [security review](security-review.md)
+- 🔒 Subscribe to Railway Hobby and deploy (**spends money**)
+- ⬜ Optional: Railway Pro for platform volume backups (**spends money**)
+
+## Stage 5: Marketplaces
 - 🔒 Apply for Amazon / Walmart / eBay seller accounts (and category approvals for watches/jewelry)
 - 🔒 Approve installing Shopify Marketplace Connect (an app subscription is a financial action)
 - ⬜ Confirm per-category fee schedules; load into `channel_listings`
 - ⬜ Direct adapters only where Marketplace Connect falls short
 
-## Stage 5: Launch readiness. Every item needs owner approval
+## Stage 6: Launch readiness. Every item needs owner approval
 - 🔒 Legal review of policies; business entity, tax registration and sales-tax settings
 - 🔒 Choose a Shopify plan and enable Shopify Payments (**spends money / enables live checkout**)
 - 🔒 First inventory purchase orders (**spends money**)

@@ -12,7 +12,7 @@ import { AccessDeniedError, PERMISSIONS, ROLES, can, type Permission, type Princ
 import type { Repositories } from "../db/repositories.js";
 import { DomainError } from "../db/product-rules.js";
 import {
-  AI_AGENT, DEFAULT_LIMITS, dailyFinancialReport, draftSupportReply, generateListing, marketingRecommendations,
+  AI_AGENT, DEFAULT_LIMITS, dailyFinancialReport, draftSupportReply, evaluateSupplier, generateListing, marketingRecommendations,
   monitorInventory, monitorOrders, productResearch, type AiContext, type StructuredLlm,
 } from "../ai/index.js";
 import { orderToSaleLines } from "../ai/services/financial-report.js";
@@ -25,6 +25,9 @@ import { buildDailySummary } from "../notify/daily.js";
 import type { Notifier } from "../notify/notifier.js";
 import { mapShopifyWebhookOrder, verifyShopifyHmac, type ShopifyAdapter } from "../marketplaces/adapters/shopify.js";
 import { applyExternalOrders, syncOrders } from "../marketplaces/order-sync.js";
+import { EmergencyStop, EmergencyStopError } from "../core/ops.js";
+import { describeSchedule, type Scheduler } from "../ops/scheduler.js";
+import type { BackupFile } from "../ops/backup.js";
 
 export interface AppDeps {
   repos: Repositories;
@@ -38,6 +41,10 @@ export interface AppDeps {
   dashboardHtml?: string | undefined;
   /** Allow-listed static files (path -> body + content type). No filesystem paths come from the request. */
   staticFiles?: Map<string, { body: Uint8Array | string; type: string }>;
+  emergencyStop?: EmergencyStop;
+  scheduler?: Scheduler;
+  /** Encrypted backups (BACKUP_PASSPHRASE). `emailed`: a nightly copy goes to the owners. */
+  backup?: { create: () => Promise<BackupFile>; emailed: boolean } | undefined;
   now?: () => Date;
   /** Secure cookies (default true). Only a local http:// development server turns this off. */
   cookieSecure?: boolean;
@@ -102,6 +109,7 @@ export function createApp(deps: AppDeps) {
 
   app.onError((err, c) => {
     if (err instanceof AccessDeniedError) return c.json({ error: "forbidden", permission: err.permission }, 403);
+    if (err instanceof EmergencyStopError) return c.json({ error: "emergency_stop", message: err.message }, 423);
     if (err instanceof ApprovalError) return c.json({ error: err.code, message: err.message }, 409);
     if (err instanceof AuthError) return c.json({ error: err.code, message: err.message }, err.status);
     if (err instanceof DomainError) return c.json({ error: "conflict", message: err.message }, 409);
@@ -263,11 +271,11 @@ export function createApp(deps: AppDeps) {
     if (needed) {
       // If the last code expired, print a fresh one to the server log (never in the response).
       const issued = await deps.auth.issueSetupCode({ rotate: false });
-      if (issued) logSetupCode(issued);
+      if (issued && !issued.provided) logSetupCode(issued);
     }
-    return c.json({ needed, mfaRequired: deps.auth.mfaAvailable });
+    return c.json({ needed, open: needed && deps.auth.setupConfigured, mfaRequired: deps.auth.mfaAvailable });
   });
-  const SetupCode = z.string().trim().min(20).max(40);
+  const SetupCode = z.string().trim().min(16).max(200);
   app.post("/api/setup/begin", async (c) => {
     const limited = await publicLimit(c, "setup");
     if (limited) return limited;
@@ -499,8 +507,20 @@ export function createApp(deps: AppDeps) {
     "listing": z.object({ sku: z.string().max(40), channel: z.enum(CHANNELS) }),
     "support-draft": z.object({ ticketId: z.string().max(64), orderId: z.string().max(128).optional(), customerMessage: z.string().min(1).max(5000) }),
     "financial-report": z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
+    "supplier-evaluation": z.object({
+      supplierName: z.string().trim().min(1).max(120), country: z.string().trim().min(2).max(60), productCategory: z.string().trim().min(1).max(80),
+      unitCostCents: z.number().int().positive().max(100_000_000), moqUnits: z.number().int().positive().max(1_000_000),
+      leadTimeDays: z.number().int().min(0).max(365),
+      onTimeRateBps: z.number().int().min(0).max(10_000).optional(), defectRateBps: z.number().int().min(0).max(10_000).optional(),
+      sampleApproved: z.boolean(), paymentTerms: z.enum(["prepaid", "deposit", "net30", "net60", "escrow"]),
+      fulfillment: z.enum(["dropship", "3pl", "in_house"]),
+      targetPriceCents: z.number().int().positive().max(100_000_000).optional(), shippingCents: z.number().int().nonnegative().max(10_000_000).optional(),
+      channel: z.enum(CHANNELS).optional(), feeRateBps: z.number().int().min(0).max(9000).optional(), fixedFeeCents: z.number().int().nonnegative().max(100_000).optional(),
+      notes: z.string().max(4000).default(""),
+    }),
   };
   app.post("/api/ai/:service", guard("ai:run"), limit("ai"), async (c) => {
+    await deps.emergencyStop?.assertRunning();
     const service = c.req.param("service");
     switch (service) {
       case "inventory-monitor": return c.json(await monitorInventory(ai));
@@ -509,6 +529,7 @@ export function createApp(deps: AppDeps) {
       case "product-research": return c.json(await productResearch(ai, (await json(c, AiBody["product-research"])).candidates));
       case "listing": { const b = await json(c, AiBody.listing); return c.json(await generateListing(ai, b.sku, b.channel as Channel)); }
       case "support-draft": { const b = await json(c, AiBody["support-draft"]); return c.json(await draftSupportReply(ai, b)); }
+      case "supplier-evaluation": return c.json(await evaluateSupplier(ai, await json(c, AiBody["supplier-evaluation"])));
       case "financial-report": {
         if (!can(c.get("principal"), "finance:read")) throw new AccessDeniedError("finance:read");
         return c.json(await dailyFinancialReport(ai, (await json(c, AiBody["financial-report"])).date));
@@ -534,7 +555,11 @@ export function createApp(deps: AppDeps) {
     },
     email: { provider: deps.notifier?.mailerKind ?? "none" },
     ai: { model: deps.llm.model, metered: deps.llm instanceof MeteredLlm },
-    security: { mfaAvailable: deps.auth.mfaAvailable, mfaRequiredRoles: deps.auth.config.mfaRequiredRoles },
+    security: {
+      mfaAvailable: deps.auth.mfaAvailable, mfaRequiredRoles: deps.auth.config.mfaRequiredRoles,
+      // The owner exists, so the setup token should be removed from the hosting variables.
+      setupTokenStillSet: deps.auth.setupTokenConfigured && !(await deps.auth.setupNeeded()),
+    },
   }));
   app.post("/api/integrations/shopify/check", guard("marketplaces:configure"), limit("sensitive"), async (c) => {
     if (!deps.shopify) return c.json({ ok: false, error: "Shopify is not configured." });
@@ -576,6 +601,51 @@ export function createApp(deps: AppDeps) {
   });
 
   // ---- audit
+  // ---- emergency stop, scheduled jobs and activity
+  app.get("/api/ops", guard("approvals:read"), async (c) => {
+    const runs = deps.scheduler ? await deps.repos.ops.recentJobs(200) : [];
+    return c.json({
+      emergencyStop: deps.emergencyStop ? await deps.emergencyStop.state() : { active: false, reason: null, changedBy: null, changedAt: null },
+      jobs: (deps.scheduler?.jobs ?? []).map((j) => ({
+        name: j.name, label: j.label, schedule: describeSchedule(j.schedule), usesAi: j.usesAi,
+        enabled: j.enabled ? j.enabled() : true, lastRun: runs.find((r) => r.job === j.name) ?? null,
+      })),
+      backup: { configured: !!deps.backup, nightlyEmail: !!deps.backup?.emailed },
+    });
+  });
+  const StopBody = z.object({ reason: z.string().trim().max(500).optional() });
+  // Deliberately no step-up: stopping must be one tap away in an emergency.
+  app.post("/api/ops/emergency-stop", guard("ops:stop"), limit("sensitive"), async (c) => {
+    if (!deps.emergencyStop) return c.json({ error: "not_configured" }, 409);
+    const { reason } = await json(c, StopBody);
+    return c.json(await deps.emergencyStop.stop(c.get("principal").id, reason ?? null));
+  });
+  app.post("/api/ops/resume", guard("ops:resume"), recentAuth, limit("sensitive"), async (c) => {
+    if (!deps.emergencyStop) return c.json({ error: "not_configured" }, 409);
+    return c.json(await deps.emergencyStop.resume(c.get("principal").id));
+  });
+  // Owner-only download of an encrypted backup (useless without BACKUP_PASSPHRASE). POST: it is a sensitive export.
+  app.post("/api/backups/download", guard("audit:read"), recentAuth, limit("sensitive"), async (c) => {
+    if (!deps.backup) return c.json({ error: "not_configured", message: "Set BACKUP_PASSPHRASE to enable backups." }, 409);
+    const file = await deps.backup.create();
+    await deps.approvals.audit.record(c.get("principal").id, "backup.downloaded", file.filename, { rows: file.rows });
+    return c.body(new Uint8Array(file.bytes), 200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${file.filename}"`,
+    });
+  });
+
+  app.get("/api/activity", guard("audit:read"), async (c) => {
+    const [events, jobs, aiRuns, people] = await Promise.all([
+      deps.approvals.audit.list(100), deps.repos.ops.recentJobs(50), deps.repos.aiUsage.recent(30), deps.repos.users.list(),
+    ]);
+    const names = new Map(people.map((u) => [u.id, u.displayName]));
+    return c.json({
+      events: events.map((e) => ({ at: e.at, actor: names.get(e.actorId) ?? (e.actorId === "system" ? "System" : "Unknown"), action: e.action, target: e.target })),
+      jobs, aiRuns,
+    });
+  });
+
   app.get("/api/audit", guard("audit:read"), async (c) =>
     c.json({ verified: await deps.approvals.audit.verify(), events: await deps.approvals.audit.list(200) }));
 

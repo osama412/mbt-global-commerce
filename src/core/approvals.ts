@@ -27,6 +27,7 @@ export const ACTION_POLICY = {
   customer_message_send: { category: "sensitive", risk: "medium" },
   credential_change:     { category: "sensitive", risk: "high" },
   inventory_adjustment:  { category: "sensitive", risk: "low" },
+  supplier_onboard:      { category: "sensitive", risk: "medium" },
 } as const;
 
 export type ApprovalAction = keyof typeof ACTION_POLICY;
@@ -72,6 +73,8 @@ export interface ApprovalServiceOptions {
   repo?: ApprovalRepository;
   /** Called after a request is stored (e.g. to notify the owner). Must not throw. */
   onRequested?: (req: ApprovalRequest) => void;
+  /** Emergency stop: while it resolves true, no approved action can be executed. */
+  isStopped?: () => Promise<boolean>;
 }
 
 /**
@@ -85,8 +88,10 @@ export class ApprovalService {
   private readonly ttlMs: number;
   readonly audit: AuditLog;
   private readonly onRequested: ((req: ApprovalRequest) => void) | undefined;
+  private readonly isStopped: (() => Promise<boolean>) | undefined;
 
   constructor(opts: ApprovalServiceOptions = {}) {
+    this.isStopped = opts.isStopped;
     this.onRequested = opts.onRequested;
     this.now = opts.now ?? (() => new Date());
     this.ttlMs = (opts.ttlHours ?? 72) * 3_600_000;
@@ -155,6 +160,7 @@ export class ApprovalService {
    */
   async consume(principal: Principal, id: string, action: ApprovalAction, payload: unknown): Promise<ApprovalRequest> {
     requirePermission(principal, "approvals:execute");
+    if (await this.isStopped?.()) throw new ApprovalError("The emergency stop is on: no approved action can run until an owner resumes.", "emergency_stop");
     await this.expireDue();
     const r = await this.mustGet(id);
     if (r.action !== action) throw new ApprovalError("Approval is for a different action", "action_mismatch");

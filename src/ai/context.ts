@@ -16,7 +16,7 @@ export interface AiContext {
 export interface AiServiceResult<T> {
   service: string;
   generatedAt: string;
-  aiStatus: "ok" | "refused" | "offline" | "invalid" | "error" | "budget_exceeded" | "not_used";
+  aiStatus: "ok" | "refused" | "offline" | "invalid" | "error" | "budget_exceeded" | "stopped" | "not_used";
   aiNote?: string;
   output: T;
   approvalsRequested: ApprovalRequest[];

@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { AiRunStatus, AiUsageRepository, AiUsageTotals } from "../db/repositories.js";
-import type { LlmRequest, LlmResult, StructuredLlm, TokenUsage } from "./llm.js";
+import { MAX_BILLED_ATTEMPTS, MAX_OUTPUT_TOKENS, type LlmRequest, type LlmResult, type StructuredLlm, type TokenUsage } from "./llm.js";
 
 /**
  * Claude usage monitoring and spending limits.
@@ -103,16 +103,31 @@ export interface MeteredDeps {
   now?: () => Date;
   /** Called once when month-to-date spend crosses the alert threshold. Must not throw. */
   onAlert?: (s: BudgetStatus) => void;
+  /** Emergency stop: when this resolves true, no call is made. */
+  isStopped?: () => Promise<boolean>;
+}
+
+/**
+ * The most a request can cost: input estimated generously (2 characters per token plus room for the
+ * system rules and output schema), output at the cap, times the attempts a refusal fallback may bill.
+ */
+export function worstCaseMicroUsd(req: { system: string; prompt: string }, model: string): number {
+  const inputTokens = Math.ceil((req.system.length + req.prompt.length) / 2) + 4000;
+  const one = costMicroUsd({ inputTokens, outputTokens: MAX_OUTPUT_TOKENS, cacheReadTokens: 0, cacheWriteTokens: 0 }, priceFor(model).price);
+  return one * MAX_BILLED_ATTEMPTS;
 }
 
 const STATUS_FOR: Record<LlmResult<unknown>["status"], AiRunStatus> = {
-  ok: "succeeded", refused: "refused", offline: "offline", invalid: "invalid", error: "failed", budget_exceeded: "budget_exceeded",
+  ok: "succeeded", refused: "refused", offline: "offline", invalid: "invalid", error: "failed", budget_exceeded: "budget_exceeded", stopped: "stopped",
 };
 
 const ZERO: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 
 export class MeteredLlm implements StructuredLlm {
   private readonly now: () => Date;
+  /** Worst-case cost of calls in flight. Counted against the limits so parallel calls cannot overshoot. */
+  private reservedMicroUsd = 0;
+  private gate: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly inner: StructuredLlm, private readonly deps: MeteredDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -136,17 +151,43 @@ export class MeteredLlm implements StructuredLlm {
     };
   }
 
+  /** Check the stop switch and the limits, and reserve the worst case, as one serialised step. */
+  private admit(estimate: number): Promise<{ ok: true; before: BudgetStatus } | { ok: false; status: "stopped" | "budget_exceeded"; reason: string }> {
+    const step = this.gate.then(async () => {
+      if (await this.deps.isStopped?.()) return { ok: false as const, status: "stopped" as const, reason: "The emergency stop is on. An owner must resume operations first." };
+      const before = await this.status();
+      if (before.blocked) return { ok: false as const, status: "budget_exceeded" as const, reason: `${before.reason} Raise the limit in the server settings or wait for the next period.` };
+      const over = (w: { spentMicroUsd: number; limitMicroUsd: number }) => w.spentMicroUsd + this.reservedMicroUsd + estimate > w.limitMicroUsd;
+      if (over(before.day) || over(before.month)) {
+        return { ok: false as const, status: "budget_exceeded" as const, reason: "Not enough AI budget left for this request's maximum possible cost. Raise the limit or wait for the next period." };
+      }
+      this.reservedMicroUsd += estimate;
+      return { ok: true as const, before };
+    });
+    this.gate = step.catch(() => undefined);
+    return step;
+  }
+
   async generate<S extends z.ZodType>(req: LlmRequest<S>): Promise<LlmResult<z.infer<S>>> {
     if (this.inner.model === "offline") return this.inner.generate(req); // nothing to meter
-    const before = await this.status();
-    if (before.blocked) {
-      await this.record(req.task, this.inner.model, "budget_exceeded", ZERO, `${before.reason} Raise the limit in the server settings or wait for the next period.`);
-      return { status: "budget_exceeded", reason: `${before.reason} AI ran offline; deterministic checks still ran.` };
+    const estimate = worstCaseMicroUsd(req, this.inner.model);
+    const admitted = await this.admit(estimate);
+    if (!admitted.ok) {
+      await this.record(req.task, this.inner.model, admitted.status, ZERO, admitted.reason);
+      return { status: admitted.status, reason: `${admitted.reason} AI ran offline; deterministic checks still ran.` };
     }
-    const result = await this.inner.generate(req);
-    const usage = result.usage ?? (result.status === "ok" ? { ...ZERO, inputTokens: result.inputTokens, outputTokens: result.outputTokens } : ZERO);
-    const model = result.model ?? this.inner.model;
-    const cost = await this.record(req.task, model, STATUS_FOR[result.status], usage, result.status === "ok" ? null : result.reason.slice(0, 300));
+    const { before } = admitted;
+    let result: LlmResult<z.infer<S>>;
+    let cost: number;
+    try {
+      result = await this.inner.generate(req);
+      const usage = result.usage ?? (result.status === "ok" ? { ...ZERO, inputTokens: result.inputTokens, outputTokens: result.outputTokens } : ZERO);
+      const model = result.model ?? this.inner.model;
+      cost = await this.record(req.task, model, STATUS_FOR[result.status], usage, result.status === "ok" ? null : result.reason.slice(0, 300));
+    } finally {
+      // Released only after the real cost is recorded, so no other call sees a gap.
+      this.reservedMicroUsd -= estimate;
+    }
 
     const threshold = Math.floor((before.month.limitMicroUsd * this.deps.budget.alertAtBps) / 10_000);
     if (this.deps.onAlert && before.month.limitMicroUsd > 0 && before.month.spentMicroUsd < threshold && before.month.spentMicroUsd + cost >= threshold) {

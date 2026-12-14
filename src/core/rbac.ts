@@ -16,6 +16,7 @@ export const PERMISSIONS = [
   "marketplaces:read", "marketplaces:configure",
   "audit:read",
   "users:manage",
+  "ops:stop", "ops:resume",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -24,6 +25,7 @@ const MATRIX: Record<Role, readonly Permission[]> = {
   manager: [
     "products:read", "products:write", "orders:read", "inventory:read", "inventory:write",
     "research:read", "research:write", "ai:run", "approvals:read", "approvals:request", "marketplaces:read",
+    "ops:stop", // anyone senior can pull the brake; only an owner can release it
   ],
   analyst: ["products:read", "orders:read", "inventory:read", "finance:read", "research:read", "approvals:read"],
   ai_agent: [

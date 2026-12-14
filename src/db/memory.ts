@@ -12,6 +12,7 @@ import {
   type SessionRecord, type SessionRepository, type UserPatch, type UserRecord, type UserRepository,
   type AiRunRecord, type AiUsageRepository, type AiUsageTotals, type OneTimePurpose, type OneTimeTokenRecord,
   type OneTimeTokenRepository, type WebhookRepository,
+  type EmergencyStopState, type JobRunRecord, type JobStatus, type OpsRepository,
 } from "./repositories.js";
 
 /** Serialises async critical sections (the in-memory analogue of a row lock). */
@@ -335,6 +336,27 @@ export class MemoryWebhooks implements WebhookRepository {
   }
 }
 
+export class MemoryOps implements OpsRepository {
+  private stop: EmergencyStopState = { active: false, reason: null, changedBy: null, changedAt: null };
+  private jobs: JobRunRecord[] = [];
+  private seq = 0;
+  async getStop() { return { ...this.stop }; }
+  async setStop(s: { active: boolean; reason: string | null; changedBy: string; changedAt: string }) { this.stop = { ...s }; }
+  async claimJob(job: string, slot: string, at: string) {
+    if (this.jobs.some((j) => j.job === job && j.slot === slot)) return null;
+    const id = String(++this.seq);
+    this.jobs.push({ id, job, slot, status: "running", startedAt: at, finishedAt: null, detail: null });
+    return id;
+  }
+  async finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string) {
+    const j = this.jobs.find((x) => x.id === id);
+    if (j) Object.assign(j, { status, detail: detail?.slice(0, 2000) ?? null, finishedAt: at });
+  }
+  async recentJobs(limit: number) {
+    return [...this.jobs].sort((a, b) => b.startedAt.localeCompare(a.startedAt) || Number(b.id) - Number(a.id)).slice(0, Math.max(1, Math.min(500, limit))).map((j) => ({ ...j }));
+  }
+}
+
 export function memoryRepositories(now: () => Date = () => new Date()): Repositories {
   return {
     commerce: new MemoryCommerce(),
@@ -347,5 +369,6 @@ export function memoryRepositories(now: () => Date = () => new Date()): Reposito
     oneTimeTokens: new MemoryOneTimeTokens(),
     aiUsage: new MemoryAiUsage(),
     webhooks: new MemoryWebhooks(),
+    ops: new MemoryOps(),
   };
 }

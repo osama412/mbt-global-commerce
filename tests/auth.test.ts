@@ -76,7 +76,7 @@ describe("secret encryption at rest", () => {
   it("requires a 32-byte key", () => {
     expect(parseKey(undefined)).toBeNull();
     expect(parseKey("ab".repeat(32))!.length).toBe(32);
-    expect(() => parseKey("too-short")).toThrow(/32 bytes/);
+    expect(() => parseKey("too-short")).toThrow(/64 hex characters/);
   });
 });
 

@@ -6,8 +6,8 @@ The foundation of a luxury multi-category commerce business: a Shopify storefron
 a Claude-powered operations engine with strict owner approvals, and a marketplace layer built around Shopify for
 Amazon, Walmart and eBay.
 
-> **Status: Sprint 1, development only.** Demo data. No live checkout, listings, purchases or marketplace
-> connections. See [`docs/checklist.md`](docs/checklist.md).
+> **Status: Stage 4, ready to deploy for review.** No live checkout, listings, purchases or marketplace
+> connections. See [`docs/checklist.md`](docs/checklist.md) and the [security review](docs/security-review.md).
 
 ![Storefront prototype](docs/images/storefront-home.png)
 ![Owner dashboard](docs/images/dashboard-overview.png)
@@ -21,7 +21,8 @@ Amazon, Walmart and eBay.
 | Website prototype | `prototype/` | Open `prototype/index.html` in a browser |
 | Owner dashboard | `apps/dashboard/` + `src/api/` | Sales, orders, inventory, research, profit, marketplaces, AI, approvals |
 | Domain core | `src/core/` | Products, profit, inventory, approvals, RBAC, audit |
-| AI engine | `src/ai/` | 7 Claude services; propose-only, approval-gated |
+| AI engine | `src/ai/` | Claude services incl. supplier evaluation; propose-only, approval-gated, spending-capped |
+| Operations | `src/ops/`, `src/core/ops.ts` | Scheduled jobs, emergency stop, encrypted nightly backups |
 | Marketplaces | `src/marketplaces/` | Shopify adapter, order sync, live-mode guard, Amazon/Walmart/eBay stubs |
 | Database | `db/migrations/`, `src/db/`, [`docs/database.md`](docs/database.md) | PostgreSQL schema, migration runner, repositories |
 | Security | `src/auth/`, `src/api/`, [`docs/security.md`](docs/security.md) | Sign-in, sessions, two-step verification, roles, rate limits |
@@ -37,8 +38,9 @@ npm run check           # typecheck + all tests + Shopify Theme Check
 npm run dev             # owner dashboard at http://127.0.0.1:8787 (demo data)
 ```
 
-On first start with no owner, the server log shows an **OWNER SETUP** code. Open the dashboard, choose
-"Set up owner account" and enter it: no terminal command is needed (this is how it works on Railway too).
+On first start with no owner, development prints an **OWNER SETUP** code in the log. In production nothing is
+printed: you choose a setup token yourself and put it in the `OWNER_SETUP_TOKEN` variable, then enter it in the
+dashboard under "Set up owner account". Delete the variable once the owner exists.
 `npm run user:create-owner` remains available for local use.
 
 **Deploying from an iPhone:** follow [`docs/deployment-railway.md`](docs/deployment-railway.md). It covers
@@ -66,6 +68,7 @@ shopify theme dev --path apps/storefront-theme --store your-dev-store.myshopify.
 | `npm run db:migrate:prod` | Apply migrations from the compiled build (Railway pre-deploy step) |
 | `npm run notify:daily` | Email yesterday's summary to the owner (Railway cron: `notify:daily:prod`) |
 | `npm run db:migrate` | Apply pending migrations in `db/migrations/` |
+| `npm run db:restore -- --file F --yes-replace-all-data` | Restore an encrypted backup (needs `BACKUP_PASSPHRASE`; replaces all data) |
 | `npm run db:seed` | Load demonstration catalog and orders (refused in production) |
 | `npm run user:create-owner -- --email … --name …` | Create the first owner account |
 | `npm test` | Vitest suite (no network; AI is faked) |
@@ -89,12 +92,13 @@ mbt-global-commerce/
 ├── src/
 │   ├── core/                 money, product, profit, inventory, rbac, approvals, audit
 │   ├── auth/                 passwords (scrypt), sessions, TOTP, secret encryption
-│   ├── cli/                  migrate, seed, create-owner
+│   ├── cli/                  migrate, seed, create-owner, restore-backup
+│   ├── ops/                  scheduler, standard jobs, backups
 │   ├── db/                   repositories (PostgreSQL + in-memory), migration runner, demo seed
 │   ├── ai/                   Claude client + services/
 │   ├── marketplaces/         adapters/, order-sync, live-guard
 │   └── api/                  Hono app, auth, server
-└── tests/                    133 tests across 9 suites
+└── tests/                    vitest suites (no network)
 ```
 
 ## Safety guarantees (enforced in code and tests)
@@ -104,3 +108,4 @@ mbt-global-commerce/
 - An approval covers one exact payload, is single-use and expires after 72 hours. Every decision is in a tamper-evident audit log.
 - Marketplace writes are dry-run in this build. A live write needs four separate switches (see `docs/marketplaces.md`).
 - Figures in reports are computed in code, never by the model.
+- An emergency stop in the dashboard halts Claude, scheduled jobs and execution of approved actions at once.

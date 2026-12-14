@@ -125,7 +125,31 @@
           </div>
           <label class="note field">Supplier notes<textarea class="mbt-input" name="notes" rows="3">Full-grain leather, 3 slots, MOQ 50, 21-day lead time.</textarea></label>
           <p><button class="mbt-btn mbt-btn--primary" type="submit">Evaluate</button></p>
-        </form><div id="researchResult" class="result"></div>`;
+        </form><div id="researchResult" class="result"></div>
+        <h2>Evaluate a supplier</h2>
+        <form id="supplierForm" class="panel">
+          <div class="form-row">
+            <label>Supplier<input class="mbt-input" name="supplierName" required maxlength="120" value="Atelier Firenze Pelle"></label>
+            <label>Country<input class="mbt-input" name="country" required maxlength="60" value="Italy"></label>
+            <label>Category<input class="mbt-input" name="productCategory" required maxlength="80" value="Leather Goods"></label>
+            <label>Fulfilment<select class="mbt-input" name="fulfillment"><option value="3pl">3PL warehouse</option><option value="dropship">Dropship</option><option value="in_house">In house</option></select></label>
+          </div>
+          <div class="form-row">
+            <label>Landed unit cost (USD)<input class="mbt-input" name="unitCost" type="number" step="0.01" min="0.01" required value="38"></label>
+            <label>Minimum order (units)<input class="mbt-input" name="moq" type="number" step="1" min="1" required value="50"></label>
+            <label>Lead time (days)<input class="mbt-input" name="lead" type="number" step="1" min="0" required value="21"></label>
+            <label>Payment terms<select class="mbt-input" name="terms"><option value="net30">Net 30</option><option value="deposit">Deposit</option><option value="prepaid">Prepaid</option><option value="net60">Net 60</option><option value="escrow">Escrow</option></select></label>
+          </div>
+          <div class="form-row">
+            <label>On-time rate (%) if known<input class="mbt-input" name="onTime" type="number" step="0.1" min="0" max="100" value="96"></label>
+            <label>Defect rate (%) if known<input class="mbt-input" name="defect" type="number" step="0.1" min="0" max="100" value="0.8"></label>
+            <label>Target retail price (USD)<input class="mbt-input" name="price" type="number" step="0.01" min="0" value="165"></label>
+            <label>Sample approved<select class="mbt-input" name="sample"><option value="yes">Yes</option><option value="no">Not yet</option></select></label>
+          </div>
+          <label class="note field">Supplier's own description (treated as unverified)<textarea class="mbt-input" name="notes" rows="3">Full-grain vegetable-tanned leather, family workshop since 1962.</textarea></label>
+          <p><button class="mbt-btn mbt-btn--primary" type="submit">Evaluate supplier</button></p>
+          <p class="note">A recommended supplier becomes a request in the Approval center. Nothing is ordered.</p>
+        </form><div id="supplierResult" class="result"></div>`;
     },
     async profit() {
       const [p, products] = await Promise.all([api("/api/finance/profit"), api("/api/products")]);
@@ -247,8 +271,31 @@
             <p class="note">Model ${esc(i.ai.model)}. ${i.ai.metered ? `Spending limits are on. <a class="mbt-link" href="#ai-usage">See usage</a>.` : ""}</p></div>
           <div class="panel stack"><h2 class="flush">Security</h2>
             <p>${yes(i.security.mfaAvailable, "Two-step verification available", "MFA_ENCRYPTION_KEY missing")}</p>
-            <p class="note">Two-step verification is required for: ${esc(i.security.mfaRequiredRoles.join(", ") || "nobody")}.</p></div>
+            <p class="note">Two-step verification is required for: ${esc(i.security.mfaRequiredRoles.join(", ") || "nobody")}.</p>
+            ${i.security.setupTokenStillSet ? `<p class="alert">Your owner account exists. Delete the OWNER_SETUP_TOKEN variable in Railway: it is no longer needed.</p>` : ""}</div>
         </div>`;
+    },
+    async activity() {
+      const [ops, act] = await Promise.all([api("/api/ops"), api("/api/activity")]);
+      const when = (t) => t ? esc(new Date(t).toLocaleString()) : "–";
+      return `<p class="mbt-eyebrow">Activity</p><h1>Activity and schedule</h1>
+        <div class="panel stack"><h2 class="flush">Emergency stop</h2>
+          ${ops.emergencyStop.active
+            ? `<p>${status("rejected").replace(/>[^<]*</, ">On<")} since ${when(ops.emergencyStop.changedAt)}${ops.emergencyStop.reason ? `: ${esc(ops.emergencyStop.reason)}` : ""}</p>${me.permissions.includes("ops:resume") ? `<div><button class="mbt-btn mbt-btn--primary btn-sm" type="button" data-ops="resume">Resume operations</button></div>` : ""}`
+            : `<p>Off. Claude and scheduled jobs are running within your limits.</p>${me.permissions.includes("ops:stop") ? `<div><button class="mbt-btn stop-btn btn-sm" type="button" data-ops="stop">Emergency stop</button></div>` : ""}`}
+          <p class="note">The stop pauses Claude, every scheduled job and execution of approved actions. Signing in, reading data and deciding approvals keep working.</p></div>
+        <h2>Scheduled operations</h2>
+        <div class="panel"><table><thead><tr><th>Job</th><th>When</th><th>Uses Claude</th><th>Last run</th><th>Result</th></tr></thead><tbody>
+        ${ops.jobs.map((j) => `<tr><td>${esc(j.label)}</td><td>${esc(j.schedule)}${j.enabled ? "" : " (not set up)"}</td><td>${j.usesAi ? "Yes" : "No"}</td><td>${when(j.lastRun?.startedAt)}</td><td>${j.lastRun ? `${status(j.lastRun.status === "succeeded" ? "ok" : j.lastRun.status === "failed" ? "rejected" : "pending")} ${esc(j.lastRun.detail ?? "")}` : "Not run yet"}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No scheduled jobs.</td></tr>`}
+        </tbody></table></div>
+        <h2>Backups</h2>
+        <div class="panel stack">${ops.backup.configured
+          ? `<p>${ops.backup.nightlyEmail ? "An encrypted backup is emailed to you every night at 03:00 UTC." : "Nightly email needs Resend. You can download a backup now."}</p><div><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-ops="backup">Download encrypted backup</button></div>`
+          : `<p>Not set up. Add BACKUP_PASSPHRASE in Railway to turn on encrypted backups.</p>`}</div>
+        <h2>Recent activity</h2>
+        <div class="panel"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Subject</th></tr></thead><tbody>
+        ${act.events.map((e) => `<tr><td>${when(e.at)}</td><td>${esc(e.actor)}</td><td>${label(e.action)}</td><td>${esc(e.target ?? "")}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">Nothing yet.</td></tr>`}
+        </tbody></table></div>`;
     },
     async security() {
       return `<p class="mbt-eyebrow">Your security</p><h1>Your security</h1>
@@ -333,6 +380,25 @@
         await api("/api/me/mfa/disable", { method: "POST" });
         me = await api("/api/me"); await route();
       }
+      const ops = e.target.closest("[data-ops], #stopBtn");
+      if (ops) {
+        const kind = ops.id === "stopBtn" ? "stop" : ops.dataset.ops;
+        if (kind === "stop") {
+          const reason = prompt("Emergency stop: Claude, scheduled jobs and approved actions pause until an owner resumes. Reason (optional):");
+          if (reason === null) return;
+          await api("/api/ops/emergency-stop", { method: "POST", body: JSON.stringify({ reason }) });
+        }
+        if (kind === "resume") {
+          if (!confirm("Resume operations? Scheduled jobs and Claude start again within your spending limits.")) return;
+          await api("/api/ops/resume", { method: "POST" });
+        }
+        if (kind === "backup") {
+          const res = await downloadBackup();
+          if (!res) return;
+        }
+        await refreshStop(); await route();
+        return;
+      }
       const int = e.target.closest("[data-int]");
       if (int) {
         int.disabled = true;
@@ -402,6 +468,32 @@
       } catch (err) { alert(err.message); }
       return;
     }
+    if (id === "supplierForm") {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      const c = (v) => Math.round(Number(v) * 100);
+      const opt = (v, fn) => (v === "" || v == null ? undefined : fn(v));
+      const body = {
+        supplierName: f.supplierName, country: f.country, productCategory: f.productCategory, fulfillment: f.fulfillment,
+        unitCostCents: c(f.unitCost), moqUnits: Number(f.moq), leadTimeDays: Number(f.lead), paymentTerms: f.terms,
+        onTimeRateBps: opt(f.onTime, (v) => Math.round(Number(v) * 100)), defectRateBps: opt(f.defect, (v) => Math.round(Number(v) * 100)),
+        sampleApproved: f.sample === "yes", notes: f.notes,
+        ...(f.price ? { targetPriceCents: c(f.price), channel: "shopify", feeRateBps: 290, fixedFeeCents: 30 } : {}),
+      };
+      try {
+        const r = await api("/api/ai/supplier-evaluation", { method: "POST", body: JSON.stringify(body) });
+        const o = r.output;
+        $("#supplierResult").innerHTML = `<div class="tiles tiles--spaced">
+          <div class="tile"><div class="tile__label">Score</div><div class="tile__value">${o.score.total}/100</div></div>
+          <div class="tile"><div class="tile__label">First order at MOQ</div><div class="tile__value">${usd(o.score.firstOrderCents)}</div></div>
+          <div class="tile"><div class="tile__label">Net margin</div><div class="tile__value">${pct(o.score.marginBps)}</div><div class="tile__note">At the target price on Shopify</div></div>
+          <div class="tile"><div class="tile__label">Recommendation</div><div class="tile__value">${label(o.recommendation)}</div></div></div>
+          ${o.score.blockers.length ? `<p class="alert">${o.score.blockers.map(esc).join("<br>")}</p>` : ""}
+          ${renderAiResult(r)}`;
+        refreshBadge();
+      } catch (err) { alert(err.message); }
+      return;
+    }
     if (id !== "researchForm") return;
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -431,18 +523,43 @@
     });
   };
 
+  async function refreshStop() {
+    try {
+      const { emergencyStop: s } = await api("/api/ops");
+      const b = $("#stopBanner");
+      b.hidden = !s.active;
+      b.innerHTML = s.active ? `<strong>Emergency stop is on.</strong> Claude, scheduled jobs and approved actions are paused${s.reason ? `: ${esc(s.reason)}` : "."} ${me.permissions.includes("ops:resume") ? `<a class="mbt-link" href="#activity">Resume</a>` : ""}` : "";
+      $("#stopBtn").hidden = s.active || !me.permissions.includes("ops:stop");
+    } catch {}
+  }
+  async function downloadBackup() {
+    // POST with JSON like every other change; the response is the encrypted file.
+    const send = () => fetch("/api/backups/download", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+    let res = await send();
+    if (res.status === 401) { const b = await res.json().catch(() => ({})); if (b.error !== "reauth_required") { showLogin(); return null; } await reauthenticate(); res = await send(); }
+    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.message || `HTTP ${res.status}`); }
+    const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "mbt-backup.mbtbak";
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    return true;
+  }
+
   async function refreshBadge() {
     try { const { items } = await api("/api/approvals?status=pending"); document.querySelectorAll("[data-badge]").forEach((b) => { b.textContent = items.length; b.hidden = !items.length; }); } catch {}
   }
 
+  let routeTicket = 0;
   async function route() {
     const name = (location.hash.slice(1) || "overview");
     const view = views[name] ?? views.overview;
     if (name === "setup" || name === "forgot" || name.startsWith("reset=")) return;
     document.querySelectorAll("#nav a, .tabbar a").forEach((a) => a.toggleAttribute("aria-current", a.getAttribute("href") === `#${name}`));
     closeMenu(); window.scrollTo(0, 0);
-    try { $("#view").innerHTML = await view(); applyWidths(); }
-    catch (err) { $("#view").innerHTML = err.status === 403 ? forbidden(name) : `<p class="empty">Could not load: ${esc(err.message)}</p>`; }
+    const ticket = ++routeTicket; // a slower, older render must not overwrite a newer page
+    try { const html = await view(); if (ticket === routeTicket) { $("#view").innerHTML = html; applyWidths(); } }
+    catch (err) { if (ticket === routeTicket) $("#view").innerHTML = err.status === 403 ? forbidden(name) : `<p class="empty">Could not load: ${esc(err.message)}</p>`; }
   }
 
   async function start() {
@@ -452,7 +569,7 @@
     $("#login").hidden = true; $("#app").hidden = false;
     $("#whoami").textContent = `${me.displayName} · ${me.role}`;
     document.querySelectorAll("[data-perm]").forEach((el) => (el.hidden = !me.permissions.includes(el.dataset.perm)));
-    route(); refreshBadge();
+    route(); refreshBadge(); refreshStop();
   }
   function refreshSetupLink() {
     fetch("/api/setup/status", { credentials: "same-origin" }).then((r) => r.json()).then((st) => { $("#setupLink").hidden = !st.needed; }).catch(() => {});
@@ -510,11 +627,14 @@
   const CODE_ATTRS = 'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"';
 
   let setup = null; // { code, pending, mfaRequired } held in memory only
-  function showSetupCode() {
+  async function showSetupCode() {
     setup = null;
+    const st = await fetch("/api/setup/status", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({ needed: true, open: true }));
+    if (!st.needed) return showAlt(`<p class="login__lead">The owner account already exists.</p>${back}`);
+    if (st.open === false) return showAlt(`<p class="login__lead">Owner setup is closed</p><p class="login__fine">Add the OWNER_SETUP_TOKEN variable to the service in Railway, wait for the redeploy, then try again.</p>${back}`);
     showAlt(`<form data-alt="setup-code" class="login__form"><p class="login__lead">Set up the owner account</p>
-      <p class="login__fine">Open your Railway project, then Deployments, then View logs, and copy the code shown under OWNER SETUP. It works once and expires after an hour.</p>
-      ${field("setupCode", "Setup code", 'autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="40" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"')}
+      <p class="login__fine">Enter the setup token you saved as OWNER_SETUP_TOKEN in Railway (copy it from the Passwords app). It works only until the owner account exists.</p>
+      ${field("setupCode", "Setup token", 'type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="200"')}
       <button class="mbt-btn mbt-btn--gold" type="submit">Continue</button><p class="login__error" role="alert" hidden></p>${back}</form>`);
   }
   function showSetupDetails(r) {
