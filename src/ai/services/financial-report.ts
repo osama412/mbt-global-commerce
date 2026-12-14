@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { profitReport, type ProfitReport, type SaleLine } from "../../core/profit.js";
-import type { Order } from "../../db/store.js";
+import type { Order } from "../../core/order.js";
 import type { AiContext, AiServiceResult } from "../context.js";
 
 const NarrativeSchema = z.object({
@@ -30,7 +30,7 @@ export function orderToSaleLines(o: Order): SaleLine[] {
  */
 export async function dailyFinancialReport(ctx: AiContext, dayIso: string): Promise<AiServiceResult<{ date: string; figures: ProfitReport; commentary: z.infer<typeof NarrativeSchema> | null }>> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dayIso)) throw new Error("dayIso must be YYYY-MM-DD");
-  const orders = ctx.store.listOrders().filter((o) => o.placedAt.startsWith(dayIso) && o.status !== "cancelled");
+  const orders = (await ctx.store.listOrders()).filter((o) => o.placedAt.startsWith(dayIso) && o.status !== "cancelled");
   const figures = profitReport(orders.flatMap(orderToSaleLines), orders.length);
 
   const ai = orders.length

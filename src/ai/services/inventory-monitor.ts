@@ -10,13 +10,13 @@ export async function monitorInventory(ctx: AiContext, opts: { targetCoverDays?:
   const alerts: StockAlert[] = [];
   const approvals = [];
   const openPoSkus = new Set(
-    ctx.approvals.list({ status: "pending" }).filter((a) => a.action === "purchase_order").map((a) => (a.payload as { sku: string }).sku),
+    (await ctx.approvals.list({ status: "pending" })).filter((a) => a.action === "purchase_order").map((a) => (a.payload as { sku: string }).sku),
   );
 
-  for (const s of ctx.store.listStock()) {
-    const product = ctx.store.getProduct(s.sku);
+  for (const s of await ctx.store.listStock()) {
+    const product = await ctx.store.getProduct(s.sku);
     if (!product || product.status !== "active") continue;
-    const h = ctx.store.getHistory(s.sku);
+    const h = await ctx.store.getHistory(s.sku);
     const alert = stockAlert(s, h.avgDailySales, h.leadTimeDays);
     alerts.push(alert);
     if (s.fulfillmentMethod === "dropship" || (alert.level !== "reorder" && alert.level !== "out_of_stock")) continue;
@@ -29,7 +29,7 @@ export async function monitorInventory(ctx: AiContext, opts: { targetCoverDays?:
       alert.level = "reorder"; // surfaced, but over the AI's request limit: the owner must raise it manually
       continue;
     }
-    approvals.push(ctx.approvals.request(ctx.agent, {
+    approvals.push(await ctx.approvals.request(ctx.agent, {
       action: "purchase_order",
       summary: `Reorder ${qty} × ${s.sku} from ${product.supplier}`,
       payload: { sku: s.sku, supplier: product.supplier, quantity: qty, unitCostCents: product.purchaseCostCents },

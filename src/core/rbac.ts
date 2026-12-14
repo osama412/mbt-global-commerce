@@ -15,6 +15,7 @@ export const PERMISSIONS = [
   "approvals:read", "approvals:request", "approvals:decide", "approvals:execute",
   "marketplaces:read", "marketplaces:configure",
   "audit:read",
+  "users:manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

@@ -1,14 +1,14 @@
-import { readFileSync } from "node:fs";
-import { PGlite } from "@electric-sql/pglite";
-import { citext } from "@electric-sql/pglite/contrib/citext";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unitEconomics } from "../src/core/profit.js";
+import { loadMigrations, migrate } from "../src/db/migrate.js";
+import { pgliteDb, type Db } from "../src/db/sql.js";
 
-let db: PGlite;
+let db: Db;
+let applied: string[];
 
 beforeAll(async () => {
-  db = new PGlite({ extensions: { citext } });
-  await db.exec(readFileSync("db/migrations/001_initial_schema.sql", "utf8"));
+  db = await pgliteDb();
+  applied = await migrate(db);
   await db.exec(`
     INSERT INTO categories (name, slug) VALUES ('Watches', 'watches');
     INSERT INTO suppliers (name) VALUES ('Demo Supplier A');
@@ -16,6 +16,7 @@ beforeAll(async () => {
     INSERT INTO users (display_name, role) VALUES ('Owner', 'owner');
   `);
 }, 30_000);
+afterAll(async () => { await db.close(); });
 
 const insertProduct = (overrides: Record<string, string | number> = {}) => {
   const v = { sku: "'MBT-WAT-0001'", status: "'draft'", selling: 54900, purchase: 18500, ...overrides };
@@ -26,7 +27,7 @@ const insertProduct = (overrides: Record<string, string | number> = {}) => {
 describe("database schema (PostgreSQL via PGlite)", () => {
   it("computes landed cost as a generated column", async () => {
     const r = await insertProduct();
-    expect(Number((r.rows[0] as { landed_cost_cents: number }).landed_cost_cents)).toBe(18500 + 1700 + 1000);
+    expect(Number((r[0] as { landed_cost_cents: number }).landed_cost_cents)).toBe(18500 + 1700 + 1000);
   });
 
   it("enforces SKU format, uniqueness and non-negative money", async () => {
@@ -45,7 +46,7 @@ describe("database schema (PostgreSQL via PGlite)", () => {
 
   it("unit-economics view matches the TypeScript profit engine", async () => {
     await db.exec(`INSERT INTO channel_listings (product_id, channel, fee_rate_bps, fixed_fee_cents) SELECT id, 'shopify', 290, 30 FROM products WHERE sku='MBT-WAT-0001'`);
-    const row = (await db.query(`SELECT * FROM v_product_unit_economics WHERE sku='MBT-WAT-0001'`)).rows[0] as Record<string, number>;
+    const row = (await db.query(`SELECT * FROM v_product_unit_economics WHERE sku='MBT-WAT-0001'`))[0] as Record<string, number>;
     const ts = unitEconomics({ sellingPriceCents: 54_900, landedCostCents: 21_200, shippingCostCents: 1_200, channelFees: [{ channel: "shopify", feeRateBps: 290, fixedFeeCents: 30 }] }, "shopify");
     expect(Number(row.marketplace_fees_cents)).toBe(ts.marketplaceFeesCents);
     expect(Number(row.net_profit_cents)).toBe(ts.netProfitCents);
@@ -64,15 +65,66 @@ describe("database schema (PostgreSQL via PGlite)", () => {
   });
 
   it("approvals cannot be marked approved without a decider", async () => {
-    await expect(db.exec(`INSERT INTO approval_requests (action, category, risk, summary, payload, payload_hash, rationale, requested_by, status, expires_at)
-      SELECT 'refund', 'financial', 'high', 'x', '{}', repeat('a', 64), 'x', id, 'approved', now() + interval '1 day' FROM users LIMIT 1`)).rejects.toThrow();
+    await expect(db.exec(`INSERT INTO approval_requests (action, category, risk, summary, payload, payload_hash, rationale, requested_by, requested_by_role, status, expires_at)
+      SELECT 'refund', 'financial', 'high', 'x', '{}', repeat('a', 64), 'x', id, role, 'approved', now() + interval '1 day' FROM users WHERE role = 'owner' LIMIT 1`)).rejects.toThrow(/check constraint/);
   });
 
   it("audit log is append-only", async () => {
     await db.exec(`INSERT INTO audit_log (actor_id, action, target, prev_hash, hash) VALUES ('owner', 'x', 't', repeat('0', 64), repeat('1', 64))`);
     await db.exec(`UPDATE audit_log SET action = 'tampered'`);
     await db.exec(`DELETE FROM audit_log`);
-    const r = await db.query(`SELECT action FROM audit_log`);
-    expect(r.rows).toEqual([{ action: "x" }]);
+    expect(await db.query(`SELECT action FROM audit_log`)).toEqual([{ action: "x" }]);
+  });
+});
+
+describe("migrations", () => {
+  it("applies every numbered migration once, in order, and records it", async () => {
+    expect(applied).toEqual(loadMigrations().map((m) => `${m.version}_${m.name}`));
+    expect(applied[0]).toBe("001_initial_schema");
+    expect(applied).toContain("002_auth_and_operations");
+    expect(await migrate(db)).toEqual([]); // idempotent
+    const rows = await db.query<{ version: string }>("SELECT version FROM schema_migrations ORDER BY version");
+    expect(rows.map((r) => r.version)).toEqual(loadMigrations().map((m) => m.version));
+  });
+
+  it("a failing migration leaves no partial state", async () => {
+    const fresh = await pgliteDb();
+    const bad = [...loadMigrations(), { version: "999", name: "broken", sql: "BEGIN;\nCREATE TABLE half_done (id int);\nSELECT * FROM no_such_table;\nCOMMIT;" }];
+    await expect(migrate(fresh, bad)).rejects.toThrow(/999_broken/);
+    expect(await fresh.query("SELECT to_regclass('half_done') AS t")).toEqual([{ t: null }]);
+    expect((await fresh.query("SELECT version FROM schema_migrations WHERE version = '999'"))).toHaveLength(0);
+    await fresh.close();
+  });
+});
+
+describe("authentication schema (migration 002)", () => {
+  it("creates the AI service account and the default stock location", async () => {
+    expect(await db.query("SELECT role, is_service_account FROM users WHERE id = '00000000-0000-4000-8000-00000000a1a1'"))
+      .toEqual([{ role: "ai_agent", is_service_account: true }]);
+    expect(await db.query("SELECT kind FROM locations WHERE name = 'Primary'")).toEqual([{ kind: "merchant" }]);
+  });
+
+  it("emails are unique regardless of case", async () => {
+    await db.exec("INSERT INTO users (email, display_name, role) VALUES ('Case@Example.com', 'A', 'manager')");
+    await expect(db.exec("INSERT INTO users (email, display_name, role) VALUES ('case@example.COM', 'B', 'manager')")).rejects.toThrow(/duplicate/);
+  });
+
+  it("enforces account invariants", async () => {
+    // owners are people; ai_agent is always a service account; service accounts have no password
+    await expect(db.exec("INSERT INTO users (display_name, role, is_service_account) VALUES ('svc', 'owner', true)")).rejects.toThrow(/users_owner_is_human/);
+    await expect(db.exec("INSERT INTO users (email, display_name, role) VALUES ('bot@x.test', 'bot', 'ai_agent')")).rejects.toThrow(/users_ai_agent_is_service/);
+    await expect(db.exec("INSERT INTO users (display_name, role, is_service_account, password_hash) VALUES ('svc', 'analyst', true, 'scrypt$x')")).rejects.toThrow(/users_service_no_password|users_password_needs_email/);
+    await expect(db.exec("INSERT INTO users (email, display_name, role, mfa_enabled) VALUES ('m@x.test', 'm', 'analyst', true)")).rejects.toThrow(/users_mfa_needs_secret/);
+  });
+
+  it("orders record stock state with a closed set of values", async () => {
+    await expect(db.exec(`INSERT INTO orders (channel, external_id, status, subtotal_cents, placed_at, stock_applied) VALUES ('ebay', 'E1', 'paid', 1, now(), 'half')`)).rejects.toThrow(/check constraint/);
+  });
+
+  it("sessions store only a hash and must expire after they start", async () => {
+    const [u] = await db.query<{ id: string }>("SELECT id FROM users WHERE role = 'owner' LIMIT 1");
+    await expect(db.query("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at, reauthenticated_at) VALUES ($1, $2, now(), now(), now() - interval '1 hour', now())", ["a".repeat(64), u!.id])).rejects.toThrow(/check constraint/);
+    const cols = await db.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_name = 'sessions'");
+    expect(cols.map((c) => c.column_name)).not.toContain("token");
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ProductSchema, canTransition, computeLandedCost, SKU_PATTERN } from "../src/core/product.js";
-import { Store } from "../src/db/store.js";
+import { MemoryCommerce } from "../src/db/memory.js";
 import { DEMO_PRODUCTS, seedDemoStore } from "../src/db/seed.js";
 
 const base = { ...DEMO_PRODUCTS[0]!, status: "draft" as const };
@@ -47,17 +47,17 @@ describe("product data", () => {
     expect(canTransition("archived", "draft")).toBe(false);
   });
 
-  it("store refuses new products created directly as active and invalid transitions", () => {
-    const store = new Store();
-    expect(() => store.upsertProduct({ ...base, status: "active" })).toThrow(/approval/);
-    store.upsertProduct(base);
-    expect(() => store.upsertProduct({ ...base, status: "active" })).toThrow(/Invalid status change/);
+  it("store refuses new products created directly as active and invalid transitions", async () => {
+    const store = new MemoryCommerce();
+    await expect(store.upsertProduct({ ...base, status: "active" })).rejects.toThrow(/approval/);
+    await store.upsertProduct(base);
+    await expect(store.upsertProduct({ ...base, status: "active" })).rejects.toThrow(/Invalid status change/);
   });
 
-  it("seeded store supports search and filtering", () => {
-    const store = seedDemoStore();
-    expect(store.listProducts({ category: "Watches" }).map((p) => p.sku)).toEqual(["MBT-WAT-0001"]);
-    expect(store.listProducts({ q: "leather" })).toHaveLength(1);
-    expect(store.listProducts({ status: "draft" }).map((p) => p.sku)).toEqual(["MBT-JWL-0001"]);
+  it("seeded store supports search and filtering", async () => {
+    const store = await seedDemoStore();
+    expect((await store.listProducts({ category: "Watches" })).map((p) => p.sku)).toEqual(["MBT-WAT-0001"]);
+    expect(await store.listProducts({ q: "leather" })).toHaveLength(1);
+    expect((await store.listProducts({ status: "draft" })).map((p) => p.sku)).toEqual(["MBT-JWL-0001"]);
   });
 });

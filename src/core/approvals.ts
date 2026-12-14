@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.js";
+import { canonicalJson } from "./canonical.js";
 import { requirePermission, type Principal } from "./rbac.js";
+import type { ApprovalRepository } from "../db/repositories.js";
+import { MemoryApprovals } from "../db/memory.js";
+
+export { canonicalJson };
 
 /**
  * Every action that moves money, changes what customers see, or touches credentials
@@ -56,18 +61,6 @@ export class ApprovalError extends Error {
   }
 }
 
-/** Deterministic JSON: object keys sorted so that hashing does not depend on key order. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
 export function hashPayload(action: string, payload: unknown): string {
   return createHash("sha256").update(`${action}\n${canonicalJson(payload)}`).digest("hex");
 }
@@ -76,10 +69,16 @@ export interface ApprovalServiceOptions {
   now?: () => Date;
   ttlHours?: number;
   audit?: AuditLog;
+  repo?: ApprovalRepository;
 }
 
+/**
+ * The approval workflow. State lives in an ApprovalRepository; every transition is
+ * an atomic compare-and-set there, so two concurrent consumers of the same approval
+ * cannot both succeed.
+ */
 export class ApprovalService {
-  private readonly requests = new Map<string, ApprovalRequest>();
+  private readonly repo: ApprovalRepository;
   private readonly now: () => Date;
   private readonly ttlMs: number;
   readonly audit: AuditLog;
@@ -87,13 +86,14 @@ export class ApprovalService {
   constructor(opts: ApprovalServiceOptions = {}) {
     this.now = opts.now ?? (() => new Date());
     this.ttlMs = (opts.ttlHours ?? 72) * 3_600_000;
-    this.audit = opts.audit ?? new AuditLog(this.now);
+    this.repo = opts.repo ?? new MemoryApprovals();
+    this.audit = opts.audit ?? new AuditLog(undefined, this.now);
   }
 
-  request(
+  async request(
     principal: Principal,
     input: { action: ApprovalAction; summary: string; payload: unknown; rationale: string; amountCents?: number | null },
-  ): ApprovalRequest {
+  ): Promise<ApprovalRequest> {
     requirePermission(principal, "approvals:request");
     const policy = ACTION_POLICY[input.action];
     if (!policy) throw new ApprovalError(`Unknown action ${String(input.action)}`, "unknown_action");
@@ -101,15 +101,16 @@ export class ApprovalService {
       throw new ApprovalError("amountCents must be a non-negative integer", "invalid_amount");
     }
     const created = this.now();
+    // Store the payload as JSON would see it, so the stored copy and the hash always agree.
+    const payload = JSON.parse(canonicalJson(input.payload ?? null)) as unknown;
     const req: ApprovalRequest = {
       id: randomUUID(),
       action: input.action,
       category: policy.category,
       risk: policy.risk,
       summary: input.summary,
-      // Freeze a copy so later mutation of the caller's object can't change what was approved.
-      payload: structuredClone(input.payload),
-      payloadHash: hashPayload(input.action, input.payload),
+      payload,
+      payloadHash: hashPayload(input.action, payload),
       amountCents: input.amountCents ?? null,
       requestedBy: principal.id,
       requestedByRole: principal.role,
@@ -119,82 +120,79 @@ export class ApprovalService {
       expiresAt: new Date(created.getTime() + this.ttlMs).toISOString(),
       decidedBy: null, decidedAt: null, decisionNote: null, executedAt: null,
     };
-    this.requests.set(req.id, req);
-    this.audit.record(principal.id, "approval.requested", req.id, { action: req.action, amountCents: req.amountCents });
-    return structuredClone(req);
+    await this.repo.insert(req);
+    await this.audit.record(principal.id, "approval.requested", req.id, { action: req.action, amountCents: req.amountCents });
+    return req;
   }
 
-  get(id: string): ApprovalRequest | undefined {
-    const r = this.requests.get(id);
-    if (r) this.expireIfDue(r);
-    return r ? structuredClone(r) : undefined;
+  async get(id: string): Promise<ApprovalRequest | undefined> {
+    await this.expireDue();
+    return this.repo.get(id);
   }
 
-  list(filter?: { status?: ApprovalStatus }): ApprovalRequest[] {
-    return [...this.requests.values()]
-      .map((r) => (this.expireIfDue(r), r))
-      .filter((r) => !filter?.status || r.status === filter.status)
-      .map((r) => structuredClone(r));
+  async list(filter?: { status?: ApprovalStatus }): Promise<ApprovalRequest[]> {
+    await this.expireDue();
+    return this.repo.list(filter);
   }
 
-  approve(principal: Principal, id: string, note = ""): ApprovalRequest {
+  approve(principal: Principal, id: string, note = ""): Promise<ApprovalRequest> {
     return this.decide(principal, id, "approved", note);
   }
 
-  reject(principal: Principal, id: string, note = ""): ApprovalRequest {
+  reject(principal: Principal, id: string, note = ""): Promise<ApprovalRequest> {
     return this.decide(principal, id, "rejected", note);
   }
 
   /**
    * Called by the code that performs the action, immediately before it acts.
-   * Verifies the payload is byte-for-byte what the owner approved, then marks
-   * the approval as used so it can never authorise a second action.
+   * Verifies the payload is exactly what the owner approved, then marks the
+   * approval as used so it can never authorise a second action.
    */
-  consume(principal: Principal, id: string, action: ApprovalAction, payload: unknown): ApprovalRequest {
+  async consume(principal: Principal, id: string, action: ApprovalAction, payload: unknown): Promise<ApprovalRequest> {
     requirePermission(principal, "approvals:execute");
-    const r = this.mustGet(id);
-    this.expireIfDue(r);
+    await this.expireDue();
+    const r = await this.mustGet(id);
     if (r.action !== action) throw new ApprovalError("Approval is for a different action", "action_mismatch");
     if (r.status === "executed") throw new ApprovalError("Approval already used", "already_executed");
     if (r.status !== "approved") throw new ApprovalError(`Approval is ${r.status}`, "not_approved");
-    if (hashPayload(action, payload) !== r.payloadHash) {
-      this.audit.record(principal.id, "approval.tamper_detected", r.id, { action });
+    const hash = hashPayload(action, payload);
+    if (hash !== r.payloadHash) {
+      await this.audit.record(principal.id, "approval.tamper_detected", r.id, { action });
       throw new ApprovalError("Payload differs from what was approved", "payload_mismatch");
     }
-    r.status = "executed";
-    r.executedAt = this.now().toISOString();
-    this.audit.record(principal.id, "approval.executed", r.id, { action });
-    return structuredClone(r);
+    const now = this.now().toISOString();
+    const done = await this.repo.transition(id, ["approved"], { status: "executed", executedAt: now }, { notExpiredAt: now, payloadHash: hash });
+    if (!done) throw new ApprovalError("Approval already used or no longer valid", "already_executed");
+    await this.audit.record(principal.id, "approval.executed", r.id, { action });
+    return done;
   }
 
-  private decide(principal: Principal, id: string, outcome: "approved" | "rejected", note: string): ApprovalRequest {
+  private async decide(principal: Principal, id: string, outcome: "approved" | "rejected", note: string): Promise<ApprovalRequest> {
     requirePermission(principal, "approvals:decide");
-    const r = this.mustGet(id);
-    this.expireIfDue(r);
+    await this.expireDue();
+    const r = await this.mustGet(id);
     if (r.status !== "pending") throw new ApprovalError(`Approval is already ${r.status}`, "not_pending");
     // Separation of duties: nobody but the owner may decide on their own request.
     // (The owner is the final authority, so an owner-raised request is confirmed explicitly instead.)
     if (r.requestedBy === principal.id && principal.role !== "owner") {
       throw new ApprovalError("Requesters cannot approve their own requests", "self_approval");
     }
-    r.status = outcome;
-    r.decidedBy = principal.id;
-    r.decidedAt = this.now().toISOString();
-    r.decisionNote = note;
-    this.audit.record(principal.id, `approval.${outcome}`, r.id, { action: r.action, note });
-    return structuredClone(r);
+    const now = this.now().toISOString();
+    const done = await this.repo.transition(id, ["pending"], { status: outcome, decidedBy: principal.id, decidedAt: now, decisionNote: note }, { notExpiredAt: now });
+    if (!done) throw new ApprovalError("Approval changed while deciding; reload and try again", "not_pending");
+    await this.audit.record(principal.id, `approval.${outcome}`, r.id, { action: r.action, note });
+    return done;
   }
 
-  private mustGet(id: string): ApprovalRequest {
-    const r = this.requests.get(id);
+  private async mustGet(id: string): Promise<ApprovalRequest> {
+    const r = await this.repo.get(id);
     if (!r) throw new ApprovalError("Approval not found", "not_found");
     return r;
   }
 
-  private expireIfDue(r: ApprovalRequest) {
-    if ((r.status === "pending" || r.status === "approved") && this.now().getTime() > Date.parse(r.expiresAt)) {
-      r.status = "expired";
-      this.audit.record("system", "approval.expired", r.id, { action: r.action });
+  private async expireDue() {
+    for (const r of await this.repo.expireDue(this.now().toISOString())) {
+      await this.audit.record("system", "approval.expired", r.id, { action: r.action });
     }
   }
 }

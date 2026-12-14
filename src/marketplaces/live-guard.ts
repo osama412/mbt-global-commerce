@@ -30,11 +30,11 @@ export class LiveModeGuard {
     private readonly executor: Principal,
   ) {}
 
-  authorize(channel: Channel, action: ApprovalAction, payload: unknown, approvalId?: string): AdapterMode {
+  async authorize(channel: Channel, action: ApprovalAction, payload: unknown, approvalId?: string): Promise<AdapterMode> {
     if (!approvalId) return "dry_run";
     if (!this.config.liveModeEnabled) throw new LiveModeBlockedError("MARKETPLACE_LIVE_MODE is off");
     if (!this.config.approvedChannels.has(channel)) throw new LiveModeBlockedError(`${channel} seller account not approved/configured`);
-    this.approvals.consume(this.executor, approvalId, action, payload);
+    await this.approvals.consume(this.executor, approvalId, action, payload);
     return "live";
   }
 }

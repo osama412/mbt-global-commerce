@@ -1,5 +1,6 @@
 import type { Product } from "../core/product.js";
-import { Store } from "./store.js";
+import type { CommerceRepository } from "./repositories.js";
+import { MemoryCommerce } from "./memory.js";
 
 /**
  * DEMO DATA ONLY. These are illustrative placeholder products, suppliers and costs
@@ -28,33 +29,36 @@ export const DEMO_PRODUCTS: Product[] = [
     channelFees: [shopifyFee, amazonFee], availableInventory: 15, fulfillmentMethod: "merchant", status: "draft" },
 ];
 
-export function seedDemoStore(store = new Store()): Store {
+/** Idempotent: does nothing if the catalog already has products. */
+export async function seedDemoStore(store: CommerceRepository = new MemoryCommerce()): Promise<CommerceRepository> {
+  if ((await store.listProducts()).length > 0) return store;
   for (const p of DEMO_PRODUCTS) {
     // Products are created as draft and promoted, mirroring the real approval path.
     const target = p.status;
-    store.upsertProduct({ ...p, status: "draft" });
+    await store.upsertProduct({ ...p, status: "draft" });
     if (target === "active") {
-      store.upsertProduct({ ...p, status: "pending_approval" });
-      store.upsertProduct(p);
+      await store.upsertProduct({ ...p, status: "pending_approval" });
+      await store.upsertProduct(p);
     }
   }
-  store.setStock({ sku: "MBT-WAT-0001", onHand: 26, reserved: 2, safetyStock: 0, fulfillmentMethod: "merchant" });
-  store.setStock({ sku: "MBT-LTH-0001", onHand: 8, reserved: 0, safetyStock: 2, fulfillmentMethod: "merchant" });
-  store.setStock({ sku: "MBT-FRG-0001", onHand: 0, reserved: 0, safetyStock: 0, fulfillmentMethod: "3pl" });
-  store.setHistory({ sku: "MBT-WAT-0001", avgDailySales: 0.8, leadTimeDays: 21 });
-  store.setHistory({ sku: "MBT-LTH-0001", avgDailySales: 0.5, leadTimeDays: 30 });
-  store.setHistory({ sku: "MBT-FRG-0001", avgDailySales: 1.5, leadTimeDays: 10 });
-  store.setHistory({ sku: "MBT-HOM-0001", avgDailySales: 0.6, leadTimeDays: 7 });
+  await store.setStock({ sku: "MBT-WAT-0001", onHand: 26, reserved: 2, safetyStock: 0, fulfillmentMethod: "merchant" });
+  await store.setStock({ sku: "MBT-LTH-0001", onHand: 8, reserved: 0, safetyStock: 2, fulfillmentMethod: "merchant" });
+  await store.setStock({ sku: "MBT-FRG-0001", onHand: 0, reserved: 0, safetyStock: 0, fulfillmentMethod: "3pl" });
+  await store.setHistory({ sku: "MBT-WAT-0001", avgDailySales: 0.8, leadTimeDays: 21 });
+  await store.setHistory({ sku: "MBT-LTH-0001", avgDailySales: 0.5, leadTimeDays: 30 });
+  await store.setHistory({ sku: "MBT-FRG-0001", avgDailySales: 1.5, leadTimeDays: 10 });
+  await store.setHistory({ sku: "MBT-HOM-0001", avgDailySales: 0.6, leadTimeDays: 7 });
   return store;
 }
 
 /** DEMO orders, applied through the real order-sync path so stock moves exactly as in production. */
-export async function seedDemoOrders(store: Store, now = new Date()): Promise<void> {
+export async function seedDemoOrders(store: CommerceRepository, now = new Date()): Promise<void> {
   const { syncOrders } = await import("../marketplaces/order-sync.js");
   const day = (d: number, h = 10) => new Date(now.getTime() - d * 86_400_000 - h * 3_600_000).toISOString();
   type Line = { sku: string; quantity: number; unitPriceCents: number };
+  const shipping = new Map((await store.listProducts()).map((p) => [p.sku, p.shippingCostCents]));
   const mk = (channel: "shopify" | "amazon" | "walmart" | "ebay", id: string, d: number, status: "paid" | "fulfilled" | "partially_refunded" | "cancelled", lines: Line[], refundedCents = 0) => ({
-    channel, externalId: `DEMO-${id}`, status, placedAt: day(d), feesCents: null, shippingCostCents: lines.reduce((s, l) => s + (store.getProduct(l.sku)?.shippingCostCents ?? 0) * l.quantity, 0),
+    channel, externalId: `DEMO-${id}`, status, placedAt: day(d), feesCents: null, shippingCostCents: lines.reduce((s, l) => s + (shipping.get(l.sku) ?? 0) * l.quantity, 0),
     refundedCents, subtotalCents: lines.reduce((s, l) => s + l.unitPriceCents * l.quantity, 0), lines,
   });
   const W = { sku: "MBT-WAT-0001", unitPriceCents: 54_900 }, L = { sku: "MBT-LTH-0001", unitPriceCents: 42_500 }, H = { sku: "MBT-HOM-0001", unitPriceCents: 12_000 };

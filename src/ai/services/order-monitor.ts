@@ -13,7 +13,7 @@ export const STUCK_AFTER_HOURS = 48;
 export async function monitorOrders(ctx: AiContext): Promise<AiServiceResult<OrderFlag[]>> {
   const now = (ctx.now?.() ?? new Date()).getTime();
   const flags: OrderFlag[] = [];
-  for (const o of ctx.store.listOrders()) {
+  for (const o of await ctx.store.listOrders()) {
     const ageH = (now - Date.parse(o.placedAt)) / 3_600_000;
     if ((o.status === "paid" || o.status === "pending") && ageH > STUCK_AFTER_HOURS) {
       flags.push({ orderId: o.id, kind: "stuck_unfulfilled", detail: `Unfulfilled for ${Math.floor(ageH)}h` });

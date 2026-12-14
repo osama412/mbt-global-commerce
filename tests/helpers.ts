@@ -2,15 +2,32 @@ import type { z } from "zod";
 import { ApprovalService } from "../src/core/approvals.js";
 import type { Principal } from "../src/core/rbac.js";
 import { seedDemoStore } from "../src/db/seed.js";
+import { MemoryCommerce } from "../src/db/memory.js";
 import type { LlmRequest, LlmResult, StructuredLlm } from "../src/ai/llm.js";
 import { AI_AGENT, type AiContext } from "../src/ai/context.js";
 import type { ExternalOrder, MarketplaceAdapter } from "../src/marketplaces/types.js";
 import { BaseAdapter } from "../src/marketplaces/adapters/base.js";
+import { migrate } from "../src/db/migrate.js";
+import { pgliteDb, type Db } from "../src/db/sql.js";
 
-export const OWNER: Principal = { id: "owner", role: "owner", displayName: "Owner" };
-export const MANAGER: Principal = { id: "mgr", role: "manager", displayName: "Manager" };
-export const ANALYST: Principal = { id: "analyst", role: "analyst", displayName: "Analyst" };
+// Fixed UUIDs so the same principals work against Postgres (users.id is a UUID with FKs).
+export const OWNER: Principal = { id: "00000000-0000-4000-8000-000000000001", role: "owner", displayName: "Owner" };
+export const MANAGER: Principal = { id: "00000000-0000-4000-8000-000000000002", role: "manager", displayName: "Manager" };
+export const ANALYST: Principal = { id: "00000000-0000-4000-8000-000000000003", role: "analyst", displayName: "Analyst" };
 export const AGENT = AI_AGENT;
+
+/** Fast scrypt parameters for tests only (production uses DEFAULT_SCRYPT). */
+export const TEST_SCRYPT = { N: 2 ** 10, r: 8, p: 1 };
+
+/** A fresh, fully migrated in-memory Postgres (PGlite) with the test principals as users. */
+export async function freshPostgres(): Promise<Db> {
+  const db = await pgliteDb();
+  await migrate(db);
+  for (const p of [OWNER, MANAGER, ANALYST]) {
+    await db.query("INSERT INTO users (id, email, display_name, role) VALUES ($1, $2, $3, $4)", [p.id, `${p.role}@test.invalid`, p.displayName, p.role]);
+  }
+  return db;
+}
 
 /** Scripted LLM: returns canned data per task and records every prompt it saw. */
 export class FakeLlm implements StructuredLlm {
@@ -30,8 +47,8 @@ export class FakeLlm implements StructuredLlm {
   }
 }
 
-export function makeCtx(llm: StructuredLlm = new FakeLlm(), now = () => new Date("2026-12-14T12:00:00Z")): AiContext {
-  return { llm, store: seedDemoStore(), approvals: new ApprovalService({ now }), agent: AGENT, now };
+export async function makeCtx(llm: StructuredLlm = new FakeLlm(), now = () => new Date("2026-12-14T12:00:00Z")): Promise<AiContext> {
+  return { llm, store: await seedDemoStore(new MemoryCommerce()), approvals: new ApprovalService({ now }), agent: AGENT, now };
 }
 
 export class FakeAdapter extends BaseAdapter implements MarketplaceAdapter {
@@ -45,7 +62,7 @@ export class FakeAdapter extends BaseAdapter implements MarketplaceAdapter {
 
 export function order(partial: Partial<ExternalOrder> & { externalId: string }): ExternalOrder {
   return {
-    channel: "shopify", status: "paid", placedAt: "2026-12-14T09:00:00Z", subtotalCents: 54_900,
+    channel: "shopify", status: "paid", placedAt: "2026-12-14T09:00:00.000Z", subtotalCents: 54_900,
     feesCents: null, shippingCostCents: 1_200, refundedCents: 0,
     lines: [{ sku: "MBT-WAT-0001", quantity: 1, unitPriceCents: 54_900 }],
     ...partial,

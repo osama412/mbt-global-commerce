@@ -16,7 +16,7 @@ const MarketingSchema = z.object({
 /** Recommends campaigns. Any paid campaign becomes an ad_spend approval, capped per campaign. */
 export async function marketingRecommendations(ctx: AiContext): Promise<AiServiceResult<unknown>> {
   const limits = ctx.limits ?? DEFAULT_LIMITS;
-  const catalog = ctx.store.listProducts({ status: "active" }).map((p) => {
+  const catalog = (await ctx.store.listProducts({ status: "active" })).map((p) => {
     const e = unitEconomics(p, "shopify");
     return { sku: p.sku, title: p.title, category: p.category, priceCents: p.sellingPriceCents, marginBps: e.marginBps, available: p.availableInventory };
   });
@@ -38,7 +38,7 @@ export async function marketingRecommendations(ctx: AiContext): Promise<AiServic
     const status = invalidSkus.length ? "rejected_unknown_sku" : overCap ? "rejected_over_budget_cap" : r.proposedBudgetCents > 0 ? "awaiting_approval" : "organic";
     output.push({ ...r, status });
     if (status === "awaiting_approval") {
-      approvals.push(ctx.approvals.request(ctx.agent, {
+      approvals.push(await ctx.approvals.request(ctx.agent, {
         action: "ad_spend", summary: `${r.channel}: ${r.title}`, payload: r, amountCents: r.proposedBudgetCents, rationale: r.idea,
       }));
     }

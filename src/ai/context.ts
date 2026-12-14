@@ -1,11 +1,11 @@
 import type { ApprovalRequest, ApprovalService } from "../core/approvals.js";
 import type { Principal } from "../core/rbac.js";
-import type { Store } from "../db/store.js";
+import { AI_AGENT_USER_ID, type CommerceRepository } from "../db/repositories.js";
 import type { StructuredLlm } from "./llm.js";
 
 export interface AiContext {
   llm: StructuredLlm;
-  store: Store;
+  store: CommerceRepository;
   approvals: ApprovalService;
   /** The AI's own identity: role ai_agent, can request approvals but never decide or execute. */
   agent: Principal;
@@ -22,6 +22,6 @@ export interface AiServiceResult<T> {
   approvalsRequested: ApprovalRequest[];
 }
 
-export const AI_AGENT: Principal = { id: "ai-operations-engine", role: "ai_agent", displayName: "MBT AI Operations" };
+export const AI_AGENT: Principal = { id: AI_AGENT_USER_ID, role: "ai_agent", displayName: "MBT AI Operations" };
 
 export const DEFAULT_LIMITS = { maxAdSpendPerCampaignCents: 50_000, maxPurchaseOrderCents: 500_000 };

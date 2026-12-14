@@ -16,7 +16,7 @@ const SupportSchema = z.object({
  * the order, entered by a human).
  */
 export async function draftSupportReply(ctx: AiContext, input: { ticketId: string; orderId?: string; customerMessage: string }): Promise<AiServiceResult<unknown>> {
-  const order = input.orderId ? ctx.store.listOrders().find((o) => o.id === input.orderId) : undefined;
+  const order = input.orderId ? (await ctx.store.listOrders()).find((o) => o.id === input.orderId) : undefined;
   const ai = await ctx.llm.generate({
     task: "support_draft",
     system: "You draft customer care replies for a luxury retailer: warm, discreet, precise. Sign off as 'MBT Client Care'. Never promise refunds, discounts or dates; say a specialist will confirm.",
@@ -29,7 +29,7 @@ ${untrusted("customer", input.customerMessage)}`,
   if (ai.status !== "ok") {
     return { service: "support_draft", generatedAt: new Date().toISOString(), aiStatus: ai.status, aiNote: ai.reason, output: null, approvalsRequested: [] };
   }
-  const approval = ctx.approvals.request(ctx.agent, {
+  const approval = await ctx.approvals.request(ctx.agent, {
     action: "customer_message_send",
     summary: `Send reply to ticket ${input.ticketId} (${ai.data.intent})`,
     payload: { ticketId: input.ticketId, body: ai.data.draftReply },

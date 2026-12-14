@@ -1,6 +1,10 @@
 import { fulfil, release, reserve, type StockLevel } from "../core/inventory.js";
+import { canonicalJson } from "../core/canonical.js";
+import { orderKey } from "../core/order.js";
+import type { Product } from "../core/product.js";
 import { marketplaceFees } from "../core/profit.js";
-import type { Order, Store } from "../db/store.js";
+import type { Order } from "../core/order.js";
+import type { CommerceRepository } from "../db/repositories.js";
 import type { ExternalOrder, MarketplaceAdapter } from "./types.js";
 
 type StockState = Order["stockApplied"];
@@ -51,8 +55,10 @@ function validate(o: ExternalOrder): string | null {
 /**
  * Pull orders from a channel and apply them to the store. Idempotent: running
  * the same sync twice changes nothing. Stock moves only on state transitions.
+ * Each order is applied in its own transaction with its stock rows locked, so an
+ * order is all-or-nothing and concurrent syncs cannot oversell.
  */
-export async function syncOrders(store: Store, adapter: MarketplaceAdapter, sinceIso: string): Promise<SyncResult> {
+export async function syncOrders(store: CommerceRepository, adapter: MarketplaceAdapter, sinceIso: string): Promise<SyncResult> {
   const external = await adapter.fetchOrders(sinceIso);
   const result: SyncResult = { channel: adapter.channel, fetched: external.length, created: 0, updated: 0, unchanged: 0, issues: [] };
 
@@ -62,51 +68,60 @@ export async function syncOrders(store: Store, adapter: MarketplaceAdapter, sinc
       result.issues.push({ externalId: ext.externalId, kind: "invalid_order", detail: invalid });
       continue;
     }
-    const unknown = ext.lines.filter((l) => !store.getProduct(l.sku));
-    if (unknown.length) {
-      result.issues.push({ externalId: ext.externalId, kind: "unknown_sku", detail: unknown.map((l) => l.sku || "(blank)").join(", ") });
-      continue;
-    }
-
-    const existing = store.getOrder(ext.channel, ext.externalId);
-    const from: StockState = existing?.stockApplied ?? "none";
-    const to = targetStockState(ext.status);
-    const lines = ext.lines.map((l) => {
-      const p = store.getProduct(l.sku)!;
-      // Cost snapshot is taken once, when the order is first seen.
-      const prior = existing?.lines.find((x) => x.sku === l.sku);
-      return { ...l, unitLandedCostCents: prior?.unitLandedCostCents ?? p.landedCostCents, fulfillmentMethod: p.fulfillmentMethod };
-    });
-
-    const applied = applyStockTransition(store, ext, lines, from, to, result.issues);
-    const feesCents = ext.feesCents ?? estimateFees(store, ext);
-    const order: Order = {
-      id: existing?.id ?? `${ext.channel}:${ext.externalId}`,
-      channel: ext.channel,
-      externalId: ext.externalId,
-      status: ext.status,
-      subtotalCents: ext.subtotalCents,
-      feesCents,
-      shippingCostCents: ext.shippingCostCents,
-      refundedCents: ext.refundedCents,
-      placedAt: ext.placedAt,
-      lines,
-      stockApplied: applied,
-    };
-
-    if (!existing) result.created++;
-    else if (JSON.stringify({ ...existing }) === JSON.stringify(order)) result.unchanged++;
-    else result.updated++;
-    store.saveOrder(order);
+    const outcome = await store.transaction((tx) => applyOrder(tx, ext, result.issues));
+    if (outcome) result[outcome]++;
   }
   return result;
 }
 
-function estimateFees(store: Store, ext: ExternalOrder): number {
+async function applyOrder(tx: CommerceRepository, ext: ExternalOrder, issues: SyncIssue[]): Promise<"created" | "updated" | "unchanged" | null> {
+  const products = new Map<string, Product>();
+  for (const l of ext.lines) {
+    const p = await tx.getProduct(l.sku);
+    if (p) products.set(l.sku, p);
+  }
+  const unknown = ext.lines.filter((l) => !products.has(l.sku));
+  if (unknown.length) {
+    issues.push({ externalId: ext.externalId, kind: "unknown_sku", detail: unknown.map((l) => l.sku || "(blank)").join(", ") });
+    return null;
+  }
+
+  const existing = await tx.getOrder(ext.channel, ext.externalId);
+  const from: StockState = existing?.stockApplied ?? "none";
+  const to = targetStockState(ext.status);
+  const lines = ext.lines.map((l) => {
+    const p = products.get(l.sku)!;
+    // Cost snapshot is taken once, when the order is first seen.
+    const prior = existing?.lines.find((x) => x.sku === l.sku);
+    return { ...l, unitLandedCostCents: prior?.unitLandedCostCents ?? p.landedCostCents, fulfillmentMethod: prior?.fulfillmentMethod ?? p.fulfillmentMethod };
+  });
+
+  const applied = await applyStockTransition(tx, ext, lines, from, to, issues);
+  const feesCents = ext.feesCents ?? estimateFees(products, ext);
+  const order: Order = {
+    id: orderKey(ext.channel, ext.externalId),
+    channel: ext.channel,
+    externalId: ext.externalId,
+    status: ext.status,
+    subtotalCents: ext.subtotalCents,
+    feesCents,
+    shippingCostCents: ext.shippingCostCents,
+    refundedCents: ext.refundedCents,
+    placedAt: new Date(ext.placedAt).toISOString(),
+    lines,
+    stockApplied: applied,
+  };
+
+  const outcome = !existing ? "created" : canonicalJson(existing) === canonicalJson(order) ? "unchanged" : "updated";
+  if (outcome !== "unchanged") await tx.saveOrder(order);
+  return outcome;
+}
+
+function estimateFees(products: Map<string, Product>, ext: ExternalOrder): number {
   let total = 0;
   let fixed = 0;
   for (const l of ext.lines) {
-    const fee = store.getProduct(l.sku)?.channelFees.find((f) => f.channel === ext.channel);
+    const fee = products.get(l.sku)?.channelFees.find((f) => f.channel === ext.channel);
     if (!fee) continue;
     total += marketplaceFees(l.unitPriceCents * l.quantity, fee.feeRateBps, 0);
     fixed = Math.max(fixed, fee.fixedFeeCents); // fixed fee charged once per order
@@ -114,14 +129,14 @@ function estimateFees(store: Store, ext: ExternalOrder): number {
   return total + fixed;
 }
 
-function applyStockTransition(
-  store: Store,
+async function applyStockTransition(
+  store: CommerceRepository,
   ext: ExternalOrder,
   lines: { sku: string; quantity: number; fulfillmentMethod: string }[],
   from: StockState,
   to: StockState,
   issues: SyncIssue[],
-): StockState {
+): Promise<StockState> {
   if (from === to) return from;
   if (from === "fulfilled" && to === "released") {
     issues.push({ externalId: ext.externalId, kind: "cancel_after_fulfilment", detail: "Order cancelled after shipping; stock not restored automatically" });
@@ -134,7 +149,7 @@ function applyStockTransition(
   try {
     for (const l of lines) {
       if (EXTERNALLY_HELD.has(l.fulfillmentMethod)) continue;
-      let s = next.get(l.sku) ?? store.getStock(l.sku);
+      let s = next.get(l.sku) ?? (await store.getStock(l.sku));
       if (!s) continue;
       if (from === "none" && (to === "reserved" || to === "fulfilled")) s = reserve(s, l.quantity);
       if (to === "fulfilled") s = fulfil(s, l.quantity);
@@ -145,6 +160,6 @@ function applyStockTransition(
     issues.push({ externalId: ext.externalId, kind: "oversell", detail: (err as Error).message });
     return from;
   }
-  for (const s of next.values()) store.setStock(s);
+  for (const s of next.values()) await store.setStock(s);
   return to === "released" && from === "none" ? "released" : to;
 }

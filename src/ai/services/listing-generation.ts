@@ -25,7 +25,7 @@ export function complianceFlags(l: GeneratedListing): string[] {
  * come from the product record, never from the model.
  */
 export async function generateListing(ctx: AiContext, sku: string, channel: Channel): Promise<AiServiceResult<unknown>> {
-  const product = ctx.store.getProduct(sku);
+  const product = await ctx.store.getProduct(sku);
   if (!product) throw new Error(`Unknown SKU ${sku}`);
 
   const ai = await ctx.llm.generate({
@@ -57,7 +57,7 @@ List anything a buyer would expect but that is missing (materials, dimensions, c
   };
   const approvals = flags.length
     ? [] // blocked content never reaches the approval queue; it must be regenerated or edited
-    : [ctx.approvals.request(ctx.agent, {
+    : [await ctx.approvals.request(ctx.agent, {
         action: "publish_listing",
         summary: `Publish ${channel} listing for ${product.sku}: ${listing.title}`,
         payload: listing,
