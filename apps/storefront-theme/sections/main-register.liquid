@@ -1,0 +1,15 @@
+<section class="section account-auth">
+  <div class="mbt-container mbt-container--narrow">
+    <h1 class="mbt-heading section__title">{{ 'customer.register.title' | t }}</h1>
+    {%- form 'create_customer', novalidate: 'novalidate' -%}
+      {%- if form.errors -%}<div class="form-error" role="alert">{{ form.errors | default_errors }}</div>{%- endif -%}
+      <label for="RegFirst" class="mbt-eyebrow">{{ 'customer.first_name' | t }}</label><input id="RegFirst" class="mbt-input" name="customer[first_name]" autocomplete="given-name">
+      <label for="RegLast" class="mbt-eyebrow">{{ 'customer.last_name' | t }}</label><input id="RegLast" class="mbt-input" name="customer[last_name]" autocomplete="family-name">
+      <label for="RegEmail" class="mbt-eyebrow">{{ 'customer.email' | t }}</label><input id="RegEmail" class="mbt-input" type="email" name="customer[email]" autocomplete="email" required>
+      <label for="RegPassword" class="mbt-eyebrow">{{ 'customer.password' | t }}</label><input id="RegPassword" class="mbt-input" type="password" name="customer[password]" autocomplete="new-password" minlength="8" required>
+      <label class="checkbox"><input type="checkbox" name="customer[accepts_marketing]"> {{ 'customer.register.marketing' | t }}</label>
+      <button class="mbt-btn mbt-btn--primary">{{ 'customer.register.submit' | t }}</button>
+    {%- endform -%}
+  </div>
+</section>
+{% schema %}{ "name": "Register", "settings": [] }{% endschema %}

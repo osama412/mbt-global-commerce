@@ -1,0 +1,36 @@
+<footer class="site-footer mbt-on-dark">
+  <div class="mbt-container site-footer__grid">
+    <div>
+      <span class="wordmark wordmark--light"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Global Commerce</span></span>
+      <p class="site-footer__note">{{ 'sections.footer.tagline' | t }}</p>
+    </div>
+    <nav aria-label="{{ 'sections.footer.shop' | t }}">
+      <p class="mbt-eyebrow">{{ 'sections.footer.shop' | t }}</p>
+      <ul>{%- for link in linklists[section.settings.menu].links -%}<li><a href="{{ link.url }}">{{ link.title | escape }}</a></li>{%- endfor -%}</ul>
+    </nav>
+    <nav aria-label="{{ 'sections.footer.care' | t }}">
+      <p class="mbt-eyebrow">{{ 'sections.footer.care' | t }}</p>
+      <ul>
+        {%- for link in linklists[section.settings.care_menu].links -%}<li><a href="{{ link.url }}">{{ link.title | escape }}</a></li>{%- endfor -%}
+        {%- for policy in shop.policies -%}<li><a href="{{ policy.url }}">{{ policy.title | escape }}</a></li>{%- endfor -%}
+      </ul>
+    </nav>
+  </div>
+  <div class="mbt-container site-footer__legal">
+    <small>&copy; {{ 'now' | date: '%Y' }} {{ shop.name }}. {{ 'sections.footer.rights' | t }}</small>
+    {%- if shop.enabled_payment_types.size > 0 -%}
+      <ul class="payment-icons" aria-label="{{ 'sections.footer.payment' | t }}">
+        {%- for type in shop.enabled_payment_types -%}<li>{{ type | payment_type_svg_tag }}</li>{%- endfor -%}
+      </ul>
+    {%- endif -%}
+  </div>
+</footer>
+{% schema %}
+{
+  "name": "Footer",
+  "settings": [
+    { "type": "link_list", "id": "menu", "label": "Shop menu", "default": "footer" },
+    { "type": "link_list", "id": "care_menu", "label": "Client care menu" }
+  ]
+}
+{% endschema %}

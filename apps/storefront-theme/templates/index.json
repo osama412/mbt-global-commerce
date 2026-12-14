@@ -1,0 +1,20 @@
+{
+  "sections": {
+    "hero": { "type": "hero", "settings": {} },
+    "values": { "type": "value-props", "blocks": {
+      "v1": { "type": "item", "settings": { "title": "Insured delivery", "text": "Complimentary on orders over $250." } },
+      "v2": { "type": "item", "settings": { "title": "30-day returns", "text": "Unworn pieces in original packaging." } },
+      "v3": { "type": "item", "settings": { "title": "Secure checkout", "text": "Powered by Shopify Checkout." } },
+      "v4": { "type": "item", "settings": { "title": "Client care", "text": "A specialist replies within one business day." } }
+    }, "block_order": ["v1", "v2", "v3", "v4"], "settings": {} },
+    "categories": { "type": "category-tiles", "blocks": {
+      "c1": { "type": "category", "settings": { "label": "Watches" } },
+      "c2": { "type": "category", "settings": { "label": "Leather Goods" } },
+      "c3": { "type": "category", "settings": { "label": "Fragrance" } },
+      "c4": { "type": "category", "settings": { "label": "Home" } }
+    }, "block_order": ["c1", "c2", "c3", "c4"], "settings": {} },
+    "featured": { "type": "featured-collection", "settings": { "eyebrow": "New arrivals", "heading": "The latest acquisitions", "limit": 4 } },
+    "story": { "type": "brand-story", "settings": {} }
+  },
+  "order": ["hero", "values", "categories", "featured", "story"]
+}

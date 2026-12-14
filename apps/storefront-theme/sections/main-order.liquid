@@ -1,0 +1,26 @@
+<section class="section account">
+  <div class="mbt-container">
+    <a class="mbt-link" href="{{ routes.account_url }}">{{ 'customer.account.return' | t }}</a>
+    <h1 class="mbt-heading section__title">{{ 'customer.order.title' | t: name: order.name }}</h1>
+    <p>{{ order.created_at | time_tag: format: 'date_at_time' }}{% if order.cancelled %} &middot; {{ 'customer.order.cancelled' | t }}{% endif %}</p>
+    <table class="cart-table">
+      <thead><tr><th scope="col">{{ 'cart.product' | t }}</th><th scope="col">{{ 'cart.quantity' | t }}</th><th scope="col" class="text-right">{{ 'cart.total' | t }}</th></tr></thead>
+      <tbody>
+        {%- for line in order.line_items -%}
+          <tr><td>{{ line.title | link_to: line.product.url }}{% if line.sku != blank %}<br><small>{{ line.sku }}</small>{% endif %}</td><td>{{ line.quantity }}</td><td class="text-right">{{ line.final_line_price | money }}</td></tr>
+        {%- endfor -%}
+      </tbody>
+      <tfoot>
+        <tr><td colspan="2">{{ 'cart.subtotal' | t }}</td><td class="text-right">{{ order.line_items_subtotal_price | money }}</td></tr>
+        {%- for shipping_method in order.shipping_methods -%}<tr><td colspan="2">{{ shipping_method.title }}</td><td class="text-right">{{ shipping_method.price | money }}</td></tr>{%- endfor -%}
+        {%- for tax_line in order.tax_lines -%}<tr><td colspan="2">{{ tax_line.title }}</td><td class="text-right">{{ tax_line.price | money }}</td></tr>{%- endfor -%}
+        <tr><td colspan="2"><strong>{{ 'cart.total' | t }}</strong></td><td class="text-right"><strong>{{ order.total_price | money_with_currency }}</strong></td></tr>
+      </tfoot>
+    </table>
+    <div class="account__grid">
+      <div><h2 class="mbt-eyebrow">{{ 'customer.order.billing' | t }}</h2>{{ order.billing_address | format_address }}</div>
+      <div><h2 class="mbt-eyebrow">{{ 'customer.order.shipping' | t }}</h2>{{ order.shipping_address | format_address }}</div>
+    </div>
+  </div>
+</section>
+{% schema %}{ "name": "Order", "settings": [] }{% endschema %}

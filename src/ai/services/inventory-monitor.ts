@@ -34,7 +34,7 @@ export async function monitorInventory(ctx: AiContext, opts: { targetCoverDays?:
       summary: `Reorder ${qty} × ${s.sku} from ${product.supplier}`,
       payload: { sku: s.sku, supplier: product.supplier, quantity: qty, unitCostCents: product.purchaseCostCents },
       amountCents,
-      rationale: `Stock ${alert.level}: ${s.onHand - s.reserved} sellable, reorder point ${alert.reorderPoint}, ${alert.daysOfCover} days of cover, ${h.leadTimeDays}-day lead time.`,
+      rationale: `Stock ${alert.level.replace(/_/g, " ")}: ${s.onHand - s.reserved} sellable, reorder point ${alert.reorderPoint}, ${alert.daysOfCover} days of cover, ${h.leadTimeDays}-day lead time.`,
     }));
   }
 

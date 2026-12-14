@@ -26,6 +26,8 @@ export interface AppDeps {
   adapters: MarketplaceAdapter[];
   liveConfig: LiveGuardConfig;
   dashboardHtml?: string;
+  /** Allow-listed static files (path -> body + content type). No filesystem paths come from the request. */
+  staticFiles?: Map<string, { body: Uint8Array | string; type: string }>;
   now?: () => Date;
 }
 
@@ -40,9 +42,11 @@ export function createApp(deps: AppDeps) {
   app.use("*", secureHeaders({
     contentSecurityPolicy: {
       defaultSrc: ["'self'"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-      fontSrc: ["'self'", "https://fonts.gstatic.com"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
+      styleSrc: ["'self'"],
+      fontSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      formAction: ["'self'"],
+      baseUri: ["'none'"],
       imgSrc: ["'self'", "data:"],
       connectSrc: ["'self'"],
       frameAncestors: ["'none'"],
@@ -62,6 +66,11 @@ export function createApp(deps: AppDeps) {
 
   app.get("/health", (c) => c.json({ ok: true }));
   if (deps.dashboardHtml) app.get("/", (c) => c.html(deps.dashboardHtml!));
+  app.get("/static/*", (c) => {
+    const file = deps.staticFiles?.get(c.req.path.slice("/static/".length));
+    if (!file) return c.json({ error: "not_found" }, 404);
+    return c.body(file.body as never, 200, { "Content-Type": file.type, "Cache-Control": "public, max-age=300" });
+  });
 
   // ---- authentication: every /api route requires a valid bearer token
   app.use("/api/*", async (c, next) => {
@@ -206,4 +215,23 @@ export function createApp(deps: AppDeps) {
 
 export function loadDashboardHtml(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); } catch { return undefined; }
+}
+
+const STATIC_ALLOWLIST: Record<string, [string, string]> = {
+  "dashboard.js": ["apps/dashboard/dashboard.js", "text/javascript; charset=utf-8"],
+  "dashboard.css": ["apps/dashboard/dashboard.css", "text/css; charset=utf-8"],
+  "tokens.css": ["brand/tokens.css", "text/css; charset=utf-8"],
+  "components.css": ["brand/components.css", "text/css; charset=utf-8"],
+  "fonts.css": ["brand/fonts.css", "text/css; charset=utf-8"],
+  "jost-var.woff2": ["brand/fonts/jost-var.woff2", "font/woff2"],
+  "cormorant-garamond-var.woff2": ["brand/fonts/cormorant-garamond-var.woff2", "font/woff2"],
+  "cormorant-garamond-italic-var.woff2": ["brand/fonts/cormorant-garamond-italic-var.woff2", "font/woff2"],
+};
+
+export function loadStaticFiles(): Map<string, { body: Uint8Array; type: string }> {
+  const files = new Map<string, { body: Uint8Array; type: string }>();
+  for (const [name, [path, type]] of Object.entries(STATIC_ALLOWLIST)) {
+    try { files.set(name, { body: readFileSync(path), type }); } catch { /* optional */ }
+  }
+  return files;
 }

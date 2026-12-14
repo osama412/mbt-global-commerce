@@ -1,0 +1,38 @@
+<section class="section category-tiles">
+  <div class="mbt-container">
+    <div class="section__header">
+      <p class="mbt-eyebrow">{{ section.settings.eyebrow | escape }}</p>
+      <h2 class="mbt-heading section__title">{{ section.settings.heading | escape }}</h2>
+    </div>
+    <ul class="category-tiles__grid" role="list">
+      {%- for block in section.blocks -%}
+        {%- assign c = block.settings.collection -%}
+        <li {{ block.shopify_attributes }}>
+          <a class="category-tile" href="{{ c.url | default: '#' }}">
+            <div class="category-tile__media">
+              {%- if c.featured_image -%}{{ c.featured_image | image_url: width: 900 | image_tag: loading: 'lazy', sizes: '(min-width: 990px) 25vw, 50vw', alt: c.title }}{%- else -%}<div class="placeholder"></div>{%- endif -%}
+            </div>
+            <span class="category-tile__label">{{ block.settings.label | default: c.title | escape }}</span>
+          </a>
+        </li>
+      {%- endfor -%}
+    </ul>
+  </div>
+</section>
+{% schema %}
+{
+  "name": "Category tiles",
+  "settings": [
+    { "type": "text", "id": "eyebrow", "label": "Eyebrow", "default": "The Houses" },
+    { "type": "text", "id": "heading", "label": "Heading", "default": "Shop by category" }
+  ],
+  "blocks": [
+    { "type": "category", "name": "Category", "settings": [
+      { "type": "collection", "id": "collection", "label": "Collection" },
+      { "type": "text", "id": "label", "label": "Label" }
+    ] }
+  ],
+  "max_blocks": 8,
+  "presets": [{ "name": "Category tiles", "blocks": [{ "type": "category" }, { "type": "category" }, { "type": "category" }, { "type": "category" }] }]
+}
+{% endschema %}

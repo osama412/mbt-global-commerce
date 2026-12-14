@@ -1,0 +1,28 @@
+{%- paginate collection.products by section.settings.per_page -%}
+<section class="section main-collection">
+  <div class="mbt-container">
+    <header class="collection-hero">
+      <p class="mbt-eyebrow">{{ 'collections.collection' | t }}</p>
+      <h1 class="mbt-heading section__title">{{ collection.title | escape }}</h1>
+      {%- if collection.description != blank -%}<div class="rte collection-hero__text">{{ collection.description }}</div>{%- endif -%}
+    </header>
+    <div class="collection-layout">
+      {% render 'facets', results: collection, sort_by: collection.sort_by, default_sort: collection.default_sort_by, sort_options: collection.sort_options %}
+      <div>
+        <p class="results-count" role="status">{{ 'collections.product_count' | t: count: collection.products_count }}</p>
+        <ul class="product-grid product-grid--3" role="list">
+          {%- for product in collection.products -%}
+            <li>{% render 'product-card', product: product %}</li>
+          {%- else -%}
+            <li class="empty-state">{{ 'collections.empty' | t }} <a class="mbt-link" href="{{ collection.url }}">{{ 'collections.clear_filters' | t }}</a></li>
+          {%- endfor -%}
+        </ul>
+        {% render 'pagination', paginate: paginate %}
+      </div>
+    </div>
+  </div>
+</section>
+{%- endpaginate -%}
+{% schema %}
+{ "name": "Collection", "settings": [ { "type": "range", "id": "per_page", "label": "Products per page", "min": 6, "max": 48, "step": 3, "default": 24 } ] }
+{% endschema %}

@@ -1,0 +1,53 @@
+<header class="site-header" data-header>
+  <div class="mbt-container site-header__inner">
+    <button class="site-header__toggle" type="button" aria-controls="SiteNav" aria-expanded="false" data-nav-toggle>
+      <span class="visually-hidden">{{ 'sections.header.menu' | t }}</span>{% render 'icon', name: 'menu' %}
+    </button>
+    <nav id="SiteNav" class="site-nav" aria-label="{{ 'sections.header.primary' | t }}">
+      <ul class="site-nav__list">
+        {%- for link in linklists[section.settings.menu].links -%}
+          <li class="site-nav__item{% if link.links != blank %} has-children{% endif %}">
+            <a href="{{ link.url }}" class="site-nav__link"{% if link.current %} aria-current="page"{% endif %}>{{ link.title | escape }}</a>
+            {%- if link.links != blank -%}
+              <ul class="site-nav__sub">
+                {%- for child in link.links -%}<li><a href="{{ child.url }}">{{ child.title | escape }}</a></li>{%- endfor -%}
+              </ul>
+            {%- endif -%}
+          </li>
+        {%- endfor -%}
+      </ul>
+    </nav>
+    <a href="{{ routes.root_url }}" class="site-header__logo" aria-label="{{ shop.name | escape }}">
+      {%- if section.settings.logo != blank -%}
+        {{ section.settings.logo | image_url: width: 320 | image_tag: alt: shop.name, width: 160, loading: 'eager' }}
+      {%- else -%}
+        <span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Global Commerce</span></span>
+      {%- endif -%}
+    </a>
+    <div class="site-header__icons">
+      <a href="{{ routes.search_url }}" class="icon-link" data-search-open>{% render 'icon', name: 'search' %}<span class="visually-hidden">{{ 'general.search' | t }}</span></a>
+      {%- if shop.customer_accounts_enabled -%}
+        <a href="{% if customer %}{{ routes.account_url }}{% else %}{{ routes.account_login_url }}{% endif %}" class="icon-link">{% render 'icon', name: 'account' %}<span class="visually-hidden">{{ 'customer.account.title' | t }}</span></a>
+      {%- endif -%}
+      <a href="{{ routes.cart_url }}" class="icon-link cart-link">{% render 'icon', name: 'bag' %}<span class="visually-hidden">{{ 'cart.title' | t }}</span>
+        <span class="cart-count" data-cart-count{% if cart.item_count == 0 %} hidden{% endif %}>{{ cart.item_count }}</span></a>
+    </div>
+  </div>
+  <div class="search-overlay" hidden data-search-overlay>
+    <form action="{{ routes.search_url }}" method="get" role="search" class="mbt-container search-overlay__form">
+      <label for="HeaderSearch" class="visually-hidden">{{ 'general.search' | t }}</label>
+      <input id="HeaderSearch" class="mbt-input" type="search" name="q" placeholder="{{ 'general.search_placeholder' | t }}" autocomplete="off">
+      <input type="hidden" name="options[prefix]" value="last">
+      <button class="mbt-btn mbt-btn--primary" type="submit">{{ 'general.search' | t }}</button>
+    </form>
+  </div>
+</header>
+{% schema %}
+{
+  "name": "Header",
+  "settings": [
+    { "type": "image_picker", "id": "logo", "label": "Logo" },
+    { "type": "link_list", "id": "menu", "label": "Menu", "default": "main-menu" }
+  ]
+}
+{% endschema %}

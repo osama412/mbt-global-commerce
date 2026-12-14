@@ -1,11 +1,11 @@
 import { serve } from "@hono/node-server";
 import { ApprovalService } from "../core/approvals.js";
-import { seedDemoStore } from "../db/seed.js";
+import { seedDemoOrders, seedDemoStore } from "../db/seed.js";
 import { llmFromEnv } from "../ai/llm.js";
 import { ShopifyAdapter } from "../marketplaces/adapters/shopify.js";
 import { createAmazonAdapter, createEbayAdapter, createWalmartAdapter } from "../marketplaces/adapters/stubs.js";
 import { liveGuardConfigFromEnv } from "../marketplaces/live-guard.js";
-import { createApp, loadDashboardHtml } from "./app.js";
+import { createApp, loadDashboardHtml, loadStaticFiles } from "./app.js";
 import { tokensFromEnv } from "./auth.js";
 
 try { process.loadEnvFile(); } catch { /* .env is optional */ }
@@ -23,14 +23,18 @@ const shopify = new ShopifyAdapter(
     : null,
 );
 
+const store = seedDemoStore();
+await seedDemoOrders(store);
+
 const app = createApp({
-  store: seedDemoStore(),
+  store,
   approvals: new ApprovalService(),
   llm: llmFromEnv(env),
   tokens,
   adapters: [shopify, createAmazonAdapter(), createWalmartAdapter(), createEbayAdapter()],
   liveConfig: liveGuardConfigFromEnv(env),
   dashboardHtml: loadDashboardHtml("apps/dashboard/index.html"),
+  staticFiles: loadStaticFiles(),
 });
 
 const port = Number(env.PORT ?? 8787);

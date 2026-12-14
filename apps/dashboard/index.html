@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>MBT Owner Dashboard</title>
+  <link rel="stylesheet" href="/static/fonts.css">
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/components.css">
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <div id="login" class="login mbt-on-dark">
+    <form id="loginForm" class="login__card">
+      <span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Owner Dashboard</span></span>
+      <hr class="mbt-divider">
+      <label for="token" class="mbt-eyebrow mbt-eyebrow--on-dark">Access token</label>
+      <input id="token" class="mbt-input" type="password" autocomplete="current-password" required>
+      <button class="mbt-btn mbt-btn--gold" type="submit">Sign in</button>
+      <p id="loginError" class="login__error" role="alert" hidden></p>
+      <p class="login__fine">Private. Activity is recorded in the audit log.</p>
+    </form>
+  </div>
+
+  <div id="app" class="shell" hidden>
+    <aside class="sidebar mbt-on-dark">
+      <span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Owner Dashboard</span></span>
+      <nav aria-label="Dashboard">
+        <ul id="nav" class="sidebar__nav">
+          <li><a href="#overview">Sales overview</a></li>
+          <li><a href="#orders">Orders</a></li>
+          <li><a href="#inventory">Inventory</a></li>
+          <li><a href="#research">Product research</a></li>
+          <li><a href="#profit">Profit reporting</a></li>
+          <li><a href="#marketplaces">Marketplaces</a></li>
+          <li><a href="#ai">AI recommendations</a></li>
+          <li><a href="#approvals">Approval center <span id="pendingBadge" class="pill" hidden></span></a></li>
+        </ul>
+      </nav>
+      <div class="sidebar__foot"><p id="whoami" class="mbt-eyebrow mbt-eyebrow--on-dark"></p><button id="logout" class="mbt-btn mbt-btn--outline" type="button">Sign out</button></div>
+    </aside>
+    <main class="content">
+      <div class="banner" role="note">Development mode: demo data. No live checkout, listings or purchases. Marketplace writes are dry-run.</div>
+      <section id="view" aria-live="polite"></section>
+    </main>
+  </div>
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

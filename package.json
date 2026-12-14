@@ -13,10 +13,13 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test && npm run lint:theme",
+    "sync:brand": "node scripts/sync-brand.mjs",
+    "lint:theme": "node scripts/theme-check.mjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
+    "@shopify/theme-check-node": "^4.1.0",
     "@types/node": "^22.20.8",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",

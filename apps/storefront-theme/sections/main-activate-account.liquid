@@ -1,0 +1,11 @@
+<section class="section account-auth"><div class="mbt-container mbt-container--narrow">
+  <h1 class="mbt-heading section__title">{{ 'customer.activate.title' | t }}</h1>
+  {%- form 'activate_customer_password' -%}
+    {%- if form.errors -%}<div class="form-error" role="alert">{{ form.errors | default_errors }}</div>{%- endif -%}
+    <label for="ActPassword" class="mbt-eyebrow">{{ 'customer.password' | t }}</label><input id="ActPassword" class="mbt-input" type="password" name="customer[password]" autocomplete="new-password" minlength="8" required>
+    <label for="ActConfirm" class="mbt-eyebrow">{{ 'customer.reset.confirm' | t }}</label><input id="ActConfirm" class="mbt-input" type="password" name="customer[password_confirmation]" autocomplete="new-password" required>
+    <button class="mbt-btn mbt-btn--primary">{{ 'customer.activate.submit' | t }}</button>
+    <button class="mbt-btn mbt-btn--outline" name="decline">{{ 'customer.activate.decline' | t }}</button>
+  {%- endform -%}
+</div></section>
+{% schema %}{ "name": "Activate account", "settings": [] }{% endschema %}

@@ -1,0 +1,32 @@
+{%- paginate search.results by 24 -%}
+<section class="section main-search">
+  <div class="mbt-container">
+    <h1 class="mbt-heading section__title">{{ 'general.search' | t }}</h1>
+    <form action="{{ routes.search_url }}" method="get" role="search" class="search-form">
+      <label for="SearchInput" class="visually-hidden">{{ 'general.search' | t }}</label>
+      <input id="SearchInput" class="mbt-input" type="search" name="q" value="{{ search.terms | escape }}" placeholder="{{ 'general.search_placeholder' | t }}">
+      <input type="hidden" name="type" value="product">
+      <input type="hidden" name="options[prefix]" value="last">
+      <button class="mbt-btn mbt-btn--primary">{{ 'general.search' | t }}</button>
+    </form>
+    {%- if search.performed -%}
+      <div class="collection-layout">
+        {% render 'facets', results: search, sort_by: search.sort_by, default_sort: search.default_sort_by, sort_options: search.sort_options, terms: search.terms %}
+        <div>
+          <p class="results-count" role="status">{{ 'general.search_results' | t: count: search.results_count, terms: search.terms }}</p>
+          <ul class="product-grid product-grid--3" role="list">
+            {%- for item in search.results -%}
+              {%- if item.object_type == 'product' -%}<li>{% render 'product-card', product: item %}</li>
+              {%- else -%}<li class="search-result"><a class="mbt-link" href="{{ item.url }}">{{ item.title | escape }}</a></li>{%- endif -%}
+            {%- else -%}
+              <li class="empty-state">{{ 'general.no_results' | t: terms: search.terms }}</li>
+            {%- endfor -%}
+          </ul>
+          {% render 'pagination', paginate: paginate %}
+        </div>
+      </div>
+    {%- endif -%}
+  </div>
+</section>
+{%- endpaginate -%}
+{% schema %}{ "name": "Search", "settings": [] }{% endschema %}

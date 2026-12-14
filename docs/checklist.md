@@ -1,0 +1,59 @@
+# Development checklist
+
+Legend: ✅ done and tested · 🟡 built, not yet connected to a real service · ⬜ not started · 🔒 needs owner approval/action
+
+## Stage 0: Foundation
+- ✅ Project structure, git, TypeScript (strict), Vitest, Node 22 (`.nvmrc`)
+- ✅ Environment template (`.env.example`); `.env` ignored
+- ✅ README, CLAUDE.md, architecture/database/marketplace docs
+- 🔒 Create the private GitHub repo `mbt-global-commerce` and push (GitHub not connected to the build session)
+- ✅ CI workflow (`.github/workflows/ci.yml`) runs `npm run check` on every push and pull request
+
+## Stage 1: Brand, domain, tests (this sprint)
+- ✅ Brand tokens (charcoal / champagne gold / ivory), contrast-checked; Cormorant Garamond + Jost self-hosted
+- ✅ Reusable components (button, card, price, badge, input, eyebrow, divider) shared by theme, prototype and dashboard
+- ✅ Product model with all 13 required fields + validation
+- ✅ Profit engine (unit economics, fees, min price for margin, P&L)
+- ✅ Inventory engine (ATS, reorder point, days of cover, reserve/fulfil/release)
+- ✅ Approval workflow (owner-only, payload-bound, single-use, expiring) + hash-chained audit log
+- ✅ RBAC (owner, manager, analyst, ai_agent), deny by default
+- ✅ PostgreSQL schema, validated against real Postgres in tests
+- ✅ Idempotent order sync; Shopify order reader (GraphQL, paginated)
+- ✅ 7 AI services with approval gating, prompt-injection fencing and offline mode
+- ✅ Owner API + dashboard (overview, orders, inventory, research, profit, marketplaces, AI, approvals)
+- ✅ Shopify OS 2.0 theme: home, collections with native filtering, product, search, cart → native checkout, accounts, about, contact, 404, password, gift card. Theme Check: 0 errors/warnings
+- ✅ Clickable website prototype (`prototype/`)
+- ✅ 133 automated tests: product data, inventory, profit, order sync, access control, approvals, security, AI, schema
+
+## Stage 2: Persistence and hosting (next)
+- ⬜ Postgres repository implementing the `Store` interface; run migrations; swap out the in-memory store
+- ⬜ Persist approvals + audit log in Postgres (schema already exists)
+- ⬜ Per-user tokens in `users.token_hash`; token rotation; optional SSO for the owner
+- ⬜ Rate limiting on the API; structured logging without PII
+- 🔒 Choose hosting for the private API/dashboard (no public exposure; VPN or SSO in front)
+
+## Stage 3: Shopify development store
+- 🔒 Create a Shopify **development** store (free, no live checkout)
+- 🔒 Create a custom app with read scopes (`read_orders`, `read_products`, `read_inventory`) and store the token in a secrets manager
+- ⬜ Upload theme via Shopify CLI (`shopify theme dev --path apps/storefront-theme`)
+- ⬜ Configure menus (`main-menu`, `footer`, `customer-care`), collections, Search & Discovery filters
+- ⬜ Paste reviewed policy texts into Settings → Policies
+- ⬜ Implement approved Shopify writes (`productSet`, `inventorySetQuantities`) behind `LiveModeGuard`
+- ⬜ Scheduled jobs: order sync (15 min), inventory monitor (daily), financial report (daily)
+
+## Stage 4: Marketplaces
+- 🔒 Apply for Amazon / Walmart / eBay seller accounts (and category approvals for watches/jewelry)
+- 🔒 Approve installing Shopify Marketplace Connect (an app subscription is a financial action)
+- ⬜ Confirm per-category fee schedules; load into `channel_listings`
+- ⬜ Direct adapters only where Marketplace Connect falls short
+
+## Stage 5: Launch readiness. Every item needs owner approval
+- 🔒 Legal review of policies; business entity, tax registration and sales-tax settings
+- 🔒 Choose a Shopify plan and enable Shopify Payments (**spends money / enables live checkout**)
+- 🔒 First inventory purchase orders (**spends money**)
+- 🔒 Publish first listings (**live listings**)
+- ⬜ Accessibility audit (WCAG 2.2 AA), performance budget, analytics with consent
+- ⬜ Penetration test of the owner API before exposing it beyond localhost
+
+## Not done in this sprint, on purpose
+No money was spent, no inventory bought, no listings published, no checkout deployed, and no marketplace contacted.

@@ -1,0 +1,72 @@
+{%- assign current_variant = product.selected_or_first_available_variant -%}
+<section class="section main-product">
+  <div class="mbt-container main-product__grid">
+    <div class="product-gallery" aria-label="{{ 'products.gallery' | t }}">
+      {%- for media in product.media -%}
+        {%- liquid
+          assign loading = 'lazy'
+          if forloop.first
+            assign loading = 'eager'
+          endif
+        -%}
+        <div class="product-gallery__item">{{ media | image_url: width: 1600 | image_tag: loading: loading, sizes: '(min-width: 990px) 55vw, 100vw', alt: media.alt }}</div>
+      {%- else -%}
+        <div class="product-gallery__item placeholder"></div>
+      {%- endfor -%}
+    </div>
+    <div class="product-info">
+      {%- if product.vendor != blank -%}<p class="mbt-eyebrow">{{ product.vendor | escape }}</p>{%- endif -%}
+      <h1 class="mbt-heading product-info__title">{{ product.title | escape }}</h1>
+      <div data-product-price>{% render 'price', variant: current_variant %}</div>
+      <hr class="mbt-divider">
+      {%- form 'product', product, id: 'ProductForm', class: 'product-form', data-product-form: '' -%}
+        <input type="hidden" name="id" value="{{ current_variant.id }}" data-variant-id>
+        {%- unless product.has_only_default_variant -%}
+          {%- for option in product.options_with_values -%}
+            <fieldset class="product-option">
+              <legend class="mbt-eyebrow">{{ option.name | escape }}</legend>
+              <div class="product-option__values">
+                {%- for value in option.values -%}
+                  <input type="radio" id="Option-{{ option.position }}-{{ forloop.index }}" name="option{{ option.position }}" value="{{ value | escape }}"{% if option.selected_value == value %} checked{% endif %} data-option-input>
+                  <label for="Option-{{ option.position }}-{{ forloop.index }}">{{ value | escape }}</label>
+                {%- endfor -%}
+              </div>
+            </fieldset>
+          {%- endfor -%}
+          <script type="application/json" data-variants>{{ product.variants | json }}</script>
+        {%- endunless -%}
+        <div class="product-form__qty">
+          <label for="Quantity" class="mbt-eyebrow">{{ 'products.quantity' | t }}</label>
+          <input id="Quantity" class="mbt-input" type="number" name="quantity" min="1" value="1" inputmode="numeric">
+        </div>
+        <button type="submit" name="add" class="mbt-btn mbt-btn--primary product-form__add" data-add-button {% unless current_variant.available %}disabled{% endunless %}>
+          {%- if current_variant.available -%}{{ 'products.add_to_cart' | t }}{%- else -%}{{ 'products.sold_out' | t }}{%- endif -%}
+        </button>
+        {{ form | payment_button }}
+      {%- endform -%}
+      <div class="rte product-info__description">{{ product.description }}</div>
+      <details class="product-accordion"><summary>{{ 'products.delivery_returns' | t }}</summary><p>{{ 'products.delivery_returns_text' | t }}</p></details>
+      <details class="product-accordion"><summary>{{ 'products.care' | t }}</summary><p>{{ 'products.care_text' | t }}</p></details>
+    </div>
+  </div>
+</section>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org/",
+  "@type": "Product",
+  "name": {{ product.title | json }},
+  "sku": {{ current_variant.sku | json }},
+  "brand": { "@type": "Brand", "name": {{ product.vendor | json }} },
+  "description": {{ product.description | strip_html | truncate: 500 | json }},
+  "offers": {
+    "@type": "Offer",
+    "price": {{ current_variant.price | divided_by: 100.0 | json }},
+    "priceCurrency": {{ cart.currency.iso_code | json }},
+    "availability": "https://schema.org/{% if current_variant.available %}InStock{% else %}OutOfStock{% endif %}",
+    "url": {{ request.origin | append: product.url | json }}
+  }
+}
+</script>
+{% schema %}
+{ "name": "Product", "settings": [] }
+{% endschema %}

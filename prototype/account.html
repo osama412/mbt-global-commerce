@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account · MBT Global Commerce (prototype)</title>
+<link rel="stylesheet" href="assets/fonts.css"><link rel="stylesheet" href="../brand/tokens.css"><link rel="stylesheet" href="../brand/components.css"><link rel="stylesheet" href="../apps/storefront-theme/assets/theme.css"><link rel="stylesheet" href="assets/prototype.css">
+<script src="assets/prototype.js" defer></script></head>
+<body>
+<p class="announcement mbt-on-dark"><span class="mbt-eyebrow mbt-eyebrow--on-dark">Complimentary insured delivery on orders over $250</span></p>
+<header class="site-header"><div class="mbt-container site-header__inner">
+  <button class="site-header__toggle" type="button" aria-controls="SiteNav" aria-expanded="false" data-nav-toggle><span class="visually-hidden">Menu</span><svg width="22" height="22" viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h18" stroke="currentColor" stroke-width="1.2"/></svg></button>
+  <nav id="SiteNav" class="site-nav" aria-label="Primary"><ul class="site-nav__list">
+    <li><a class="site-nav__link" href="collection.html?c=Watches">Watches</a></li><li><a class="site-nav__link" href="collection.html?c=Leather%20Goods">Leather</a></li>
+    <li><a class="site-nav__link" href="collection.html?c=Fragrance">Fragrance</a></li><li><a class="site-nav__link" href="collection.html?c=Home">Home</a></li><li><a class="site-nav__link" href="about.html">The House</a></li></ul></nav>
+  <a href="index.html" class="site-header__logo" aria-label="MBT Global Commerce"><span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Global Commerce</span></span></a>
+  <div class="site-header__icons">
+    <a class="icon-link" href="collection.html#search"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="visually-hidden">Search</span></a>
+    <a class="icon-link" href="account.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><span class="visually-hidden">Account</span></a>
+    <a class="icon-link" href="cart.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M5 8h14l-1 13H6L5 8z"/><path d="M9 8V6a3 3 0 016 0v2"/></svg><span class="visually-hidden">Bag</span><span class="cart-count" data-cart-count hidden>0</span></a>
+  </div></div></header>
+<main id="MainContent">
+<section class="section account-auth"><div class="mbt-container mbt-container--narrow"><h1 class="mbt-heading section__title">Sign in</h1>
+<form onsubmit="event.preventDefault();document.getElementById(&quot;acct&quot;).hidden=false;this.hidden=true"><label class="mbt-eyebrow" for="le">Email</label><input id="le" class="mbt-input" type="email" required><label class="mbt-eyebrow" for="lp">Password</label><input id="lp" class="mbt-input" type="password" required><button class="mbt-btn mbt-btn--primary">Sign in</button><p><a class="mbt-link" href="#">Create an account</a> · <a class="mbt-link" href="#">Forgot your password?</a></p></form>
+<div id="acct" hidden><p class="mbt-eyebrow">Welcome back</p><h2 class="mbt-heading">Order history</h2><table class="cart-table"><thead><tr><th>Order</th><th>Date</th><th>Status</th><th class="text-right">Total</th></tr></thead><tbody><tr><td>#MBT1001</td><td>Dec 2, 2026</td><td>Fulfilled</td><td class="text-right">$549.00</td></tr><tr><td>#MBT1004</td><td>Dec 11, 2026</td><td>Unfulfilled</td><td class="text-right">$165.00</td></tr></tbody></table></div></div></section>
+</main>
+<section class="newsletter section"><div class="mbt-container newsletter__inner"><p class="mbt-eyebrow">Correspondence</p><h2 class="mbt-heading newsletter__heading">The MBT Letter</h2><p class="newsletter__text">New arrivals, private previews and notes from our atelier. Never more than twice a month.</p><form class="newsletter__form" onsubmit="event.preventDefault();this.innerHTML=&quot;<p class=form-success>Thank you. You are on the list.</p>&quot;"><label class="visually-hidden" for="nl">Email</label><input id="nl" class="mbt-input" type="email" required placeholder="Email"><button class="mbt-btn mbt-btn--primary">Subscribe</button></form></div></section>
+<footer class="site-footer mbt-on-dark"><div class="mbt-container site-footer__grid">
+  <div><span class="wordmark wordmark--light"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Global Commerce</span></span><p class="site-footer__note">Objects of quiet distinction, curated for permanence.</p></div>
+  <nav><p class="mbt-eyebrow">Shop</p><ul><li><a href="collection.html?c=Watches">Watches</a></li><li><a href="collection.html?c=Leather%20Goods">Leather Goods</a></li><li><a href="collection.html?c=Fragrance">Fragrance</a></li><li><a href="collection.html">All pieces</a></li></ul></nav>
+  <nav><p class="mbt-eyebrow">Client care</p><ul><li><a href="contact.html">Contact</a></li><li><a href="account.html">Account</a></li><li><a href="policies.html#shipping">Shipping policy</a></li><li><a href="policies.html#refund">Refund policy</a></li><li><a href="policies.html#privacy">Privacy policy</a></li><li><a href="policies.html#terms">Terms of service</a></li></ul></nav>
+</div><div class="mbt-container site-footer__legal"><small>&copy; 2026 MBT Global Commerce Inc. All rights reserved.</small><small>PROTOTYPE: demo products, no real checkout</small></div></footer>
+</body></html>

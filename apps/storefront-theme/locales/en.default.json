@@ -1,0 +1,53 @@
+{
+  "general": {
+    "search": "Search", "search_placeholder": "Search watches, leather, fragrance…", "search_results": "{{ count }} results for “{{ terms }}”",
+    "no_results": "Nothing found for “{{ terms }}”. Try a broader term.", "not_found": "This page has moved or no longer exists.",
+    "pagination": "Pagination", "previous": "Previous", "next": "Next", "page_of": "Page {{ current }} of {{ total }}",
+    "page": "Page {{ page }}", "tagged_with": "Tagged “{{ tags }}”"
+  },
+  "accessibility": { "skip_to_content": "Skip to content" },
+  "sections": {
+    "announcement": { "label": "Announcement" },
+    "header": { "menu": "Menu", "primary": "Primary" },
+    "footer": { "tagline": "Objects of quiet distinction, curated for permanence.", "shop": "Shop", "care": "Client care", "rights": "All rights reserved.", "payment": "Payment methods" },
+    "newsletter": { "eyebrow": "Correspondence", "subscribe": "Subscribe", "success": "Thank you. You are on the list.", "consent": "By subscribing you agree to receive marketing emails. Unsubscribe at any time." },
+    "featured_collection": { "view_all": "View all" }
+  },
+  "products": {
+    "add_to_cart": "Add to bag", "sold_out": "Sold out", "quantity": "Quantity", "from": "From", "regular_price": "Regular price",
+    "private_sale": "Private sale", "new": "New", "placeholder": "Product title", "gallery": "Product images",
+    "delivery_returns": "Delivery & returns", "delivery_returns_text": "Complimentary insured delivery on orders over $250. Returns accepted within 30 days on unworn items in original packaging.",
+    "care": "Care", "care_text": "Care guidance is provided with each piece. Contact Client Care for specific advice."
+  },
+  "collections": {
+    "collection": "Collection", "all": "Collections", "product_count": { "one": "{{ count }} piece", "other": "{{ count }} pieces" },
+    "empty": "No pieces match these filters.", "clear_filters": "Clear filters", "filters": "Filters", "sort_by": "Sort by",
+    "from": "From", "to": "To", "apply": "Apply"
+  },
+  "cart": {
+    "title": "Shopping bag", "product": "Product", "quantity": "Quantity", "total": "Total", "remove": "Remove", "note": "Gift note or instructions",
+    "subtotal": "Subtotal", "taxes_shipping_at_checkout": "Taxes and shipping calculated at checkout.", "update": "Update bag", "checkout": "Secure checkout",
+    "empty": "Your bag is empty.", "continue": "Continue shopping"
+  },
+  "contact": {
+    "eyebrow": "Client care", "name": "Name", "order": "Order number", "topic": "Topic", "message": "Message", "send": "Send message",
+    "success": "Thank you. A specialist will reply within one business day.",
+    "topic_order": "An existing order", "topic_product": "A product question", "topic_returns": "Returns & exchanges", "topic_other": "Something else"
+  },
+  "customer": {
+    "email": "Email", "password": "Password", "first_name": "First name", "last_name": "Last name",
+    "login": { "title": "Sign in", "submit": "Sign in", "forgot": "Forgot your password?" },
+    "recover": { "title": "Reset your password", "submit": "Send reset link", "success": "If that email has an account, a reset link is on its way." },
+    "register": { "title": "Create an account", "submit": "Create account", "marketing": "Send me The MBT Letter" },
+    "reset": { "title": "Choose a new password", "confirm": "Confirm password", "submit": "Reset password" },
+    "activate": { "title": "Activate your account", "submit": "Activate", "decline": "Decline invitation" },
+    "account": { "title": "Your account", "welcome": "Welcome, {{ name }}", "logout": "Sign out", "return": "Back to account" },
+    "orders": { "title": "Order history", "order": "Order", "date": "Date", "status": "Status", "none": "You have not placed any orders yet." },
+    "order": { "title": "Order {{ name }}", "cancelled": "Cancelled", "billing": "Billing address", "shipping": "Shipping address" },
+    "addresses": {
+      "title": "Addresses", "default": "Default address", "manage": "Manage addresses ({{ count }})", "add": "Add a new address", "delete": "Delete",
+      "address1": "Address", "address2": "Apartment, suite", "city": "City", "zip": "Postal code", "country": "Country", "phone": "Phone", "set_default": "Set as default address"
+    }
+  },
+  "gift_card": { "title": "Gift card", "expired": "This gift card has expired.", "shop": "Shop now" }
+}

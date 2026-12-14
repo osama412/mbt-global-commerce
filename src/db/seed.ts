@@ -47,3 +47,26 @@ export function seedDemoStore(store = new Store()): Store {
   store.setHistory({ sku: "MBT-HOM-0001", avgDailySales: 0.6, leadTimeDays: 7 });
   return store;
 }
+
+/** DEMO orders, applied through the real order-sync path so stock moves exactly as in production. */
+export async function seedDemoOrders(store: Store, now = new Date()): Promise<void> {
+  const { syncOrders } = await import("../marketplaces/order-sync.js");
+  const day = (d: number, h = 10) => new Date(now.getTime() - d * 86_400_000 - h * 3_600_000).toISOString();
+  type Line = { sku: string; quantity: number; unitPriceCents: number };
+  const mk = (channel: "shopify" | "amazon" | "walmart" | "ebay", id: string, d: number, status: "paid" | "fulfilled" | "partially_refunded" | "cancelled", lines: Line[], refundedCents = 0) => ({
+    channel, externalId: `DEMO-${id}`, status, placedAt: day(d), feesCents: null, shippingCostCents: lines.reduce((s, l) => s + (store.getProduct(l.sku)?.shippingCostCents ?? 0) * l.quantity, 0),
+    refundedCents, subtotalCents: lines.reduce((s, l) => s + l.unitPriceCents * l.quantity, 0), lines,
+  });
+  const W = { sku: "MBT-WAT-0001", unitPriceCents: 54_900 }, L = { sku: "MBT-LTH-0001", unitPriceCents: 42_500 }, H = { sku: "MBT-HOM-0001", unitPriceCents: 12_000 };
+  const byChannel = {
+    shopify: [mk("shopify", "1001", 0, "paid", [{ ...W, quantity: 1 }]), mk("shopify", "1002", 1, "fulfilled", [{ ...L, quantity: 1 }, { ...H, quantity: 1 }]),
+      mk("shopify", "1003", 3, "fulfilled", [{ ...W, quantity: 2 }]), mk("shopify", "1004", 4, "paid", [{ ...H, quantity: 2 }]),
+      mk("shopify", "1005", 5, "partially_refunded", [{ ...L, quantity: 1 }], 5_000), mk("shopify", "1006", 6, "cancelled", [{ ...H, quantity: 1 }])],
+    amazon: [mk("amazon", "A-201", 1, "fulfilled", [{ ...W, quantity: 1 }]), mk("amazon", "A-202", 2, "fulfilled", [{ ...W, quantity: 1 }])],
+    walmart: [mk("walmart", "W-301", 2, "fulfilled", [{ ...H, quantity: 3 }])],
+    ebay: [mk("ebay", "E-401", 3, "fulfilled", [{ ...L, quantity: 1 }])],
+  };
+  for (const [channel, orders] of Object.entries(byChannel)) {
+    await syncOrders(store, { channel: channel as "shopify", configured: true, fetchOrders: async () => orders as never, upsertListing: async () => { throw new Error("demo"); }, setInventory: async () => { throw new Error("demo"); } }, "");
+  }
+}

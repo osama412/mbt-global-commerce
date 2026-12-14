@@ -1,0 +1,40 @@
+{%- comment -%}
+  Storefront filtering using Shopify's native filters (configure in the Search & Discovery app).
+  Accepts: results (collection or search), sort_by, default_sort, sort_options, terms (search only).
+{%- endcomment -%}
+<aside class="facets" aria-label="{{ 'collections.filters' | t }}">
+  <form class="facets__form" method="get" data-facets-form>
+    {%- if terms -%}<input type="hidden" name="q" value="{{ terms | escape }}"><input type="hidden" name="type" value="product">{%- endif -%}
+    <div class="facets__sort">
+      <label for="SortBy" class="mbt-eyebrow">{{ 'collections.sort_by' | t }}</label>
+      <select id="SortBy" class="mbt-input" name="sort_by" data-autosubmit>
+        {%- assign current_sort = sort_by | default: default_sort -%}
+        {%- for option in sort_options -%}<option value="{{ option.value }}"{% if option.value == current_sort %} selected{% endif %}>{{ option.name | escape }}</option>{%- endfor -%}
+      </select>
+    </div>
+    {%- for filter in results.filters -%}
+      <details class="facet" {% if filter.active_values.size > 0 or filter.min_value.value or filter.max_value.value %}open{% endif %}>
+        <summary class="mbt-eyebrow">{{ filter.label | escape }}</summary>
+        {%- case filter.type -%}
+          {%- when 'list', 'boolean' -%}
+            <ul role="list">
+              {%- for value in filter.values -%}
+                <li><label class="checkbox{% if value.count == 0 and value.active == false %} is-disabled{% endif %}">
+                  <input type="checkbox" name="{{ value.param_name }}" value="{{ value.value }}"{% if value.active %} checked{% endif %}{% if value.count == 0 and value.active == false %} disabled{% endif %} data-autosubmit>
+                  {{ value.label | escape }} <span class="facet__count">({{ value.count }})</span></label></li>
+              {%- endfor -%}
+            </ul>
+          {%- when 'price_range' -%}
+            <div class="facet__price">
+              <label>{{ 'collections.from' | t }} <input class="mbt-input" type="number" name="{{ filter.min_value.param_name }}" value="{{ filter.min_value.value | money_without_currency | replace: ',', '' }}" min="0" placeholder="0"></label>
+              <label>{{ 'collections.to' | t }} <input class="mbt-input" type="number" name="{{ filter.max_value.param_name }}" value="{{ filter.max_value.value | money_without_currency | replace: ',', '' }}" min="0" placeholder="{{ filter.range_max | money_without_currency | replace: ',', '' }}"></label>
+            </div>
+        {%- endcase -%}
+      </details>
+    {%- endfor -%}
+    <noscript><button class="mbt-btn mbt-btn--primary" type="submit">{{ 'collections.apply' | t }}</button></noscript>
+    {%- assign has_active = false -%}
+    {%- for filter in results.filters -%}{%- if filter.active_values.size > 0 or filter.min_value.value or filter.max_value.value -%}{%- assign has_active = true -%}{%- endif -%}{%- endfor -%}
+    {%- if has_active -%}<a class="mbt-link" href="{{ results.url | default: routes.search_url }}{% if terms %}?q={{ terms | url_encode }}{% endif %}">{{ 'collections.clear_filters' | t }}</a>{%- endif -%}
+  </form>
+</aside>

@@ -1,0 +1,26 @@
+<section class="section value-props">
+  <ul class="mbt-container value-props__grid" role="list">
+    {%- for block in section.blocks -%}
+      <li class="value-prop" {{ block.shopify_attributes }}>
+        <p class="mbt-eyebrow">{{ block.settings.title | escape }}</p>
+        <p>{{ block.settings.text | escape }}</p>
+      </li>
+    {%- endfor -%}
+  </ul>
+</section>
+{% schema %}
+{
+  "name": "Value propositions",
+  "blocks": [{ "type": "item", "name": "Item", "settings": [
+    { "type": "text", "id": "title", "label": "Title" },
+    { "type": "text", "id": "text", "label": "Text" }
+  ] }],
+  "max_blocks": 4,
+  "presets": [{ "name": "Value propositions", "blocks": [
+    { "type": "item", "settings": { "title": "Insured delivery", "text": "Complimentary on orders over $250." } },
+    { "type": "item", "settings": { "title": "30-day returns", "text": "Unworn pieces in original packaging." } },
+    { "type": "item", "settings": { "title": "Secure checkout", "text": "Powered by Shopify Checkout." } },
+    { "type": "item", "settings": { "title": "Client care", "text": "A specialist replies within one business day." } }
+  ] }]
+}
+{% endschema %}

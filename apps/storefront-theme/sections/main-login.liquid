@@ -1,0 +1,29 @@
+<section class="section account-auth">
+  <div class="mbt-container mbt-container--narrow">
+    <div id="Login">
+      <h1 class="mbt-heading section__title">{{ 'customer.login.title' | t }}</h1>
+      {%- form 'customer_login', novalidate: 'novalidate' -%}
+        {%- if form.errors -%}<div class="form-error" role="alert">{{ form.errors | default_errors }}</div>{%- endif -%}
+        <label for="LoginEmail" class="mbt-eyebrow">{{ 'customer.email' | t }}</label>
+        <input id="LoginEmail" class="mbt-input" type="email" name="customer[email]" autocomplete="email" required>
+        {%- if form.password_needed -%}
+          <label for="LoginPassword" class="mbt-eyebrow">{{ 'customer.password' | t }}</label>
+          <input id="LoginPassword" class="mbt-input" type="password" name="customer[password]" autocomplete="current-password" required>
+          <a class="mbt-link" href="#Recover" data-toggle-recover>{{ 'customer.login.forgot' | t }}</a>
+        {%- endif -%}
+        <button class="mbt-btn mbt-btn--primary">{{ 'customer.login.submit' | t }}</button>
+        <p><a class="mbt-link" href="{{ routes.account_register_url }}">{{ 'customer.register.title' | t }}</a></p>
+      {%- endform -%}
+    </div>
+    <div id="Recover">
+      <h2 class="mbt-heading">{{ 'customer.recover.title' | t }}</h2>
+      {%- form 'recover_customer_password' -%}
+        {%- if form.posted_successfully? -%}<p class="form-success" role="status">{{ 'customer.recover.success' | t }}</p>{%- endif -%}
+        <label for="RecoverEmail" class="mbt-eyebrow">{{ 'customer.email' | t }}</label>
+        <input id="RecoverEmail" class="mbt-input" type="email" name="email" autocomplete="email" required>
+        <button class="mbt-btn mbt-btn--outline">{{ 'customer.recover.submit' | t }}</button>
+      {%- endform -%}
+    </div>
+  </div>
+</section>
+{% schema %}{ "name": "Login", "settings": [] }{% endschema %}

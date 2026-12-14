@@ -20,6 +20,26 @@ describe("HTTP security", () => {
     }
   });
 
+  it("CSP forbids inline scripts and styles and third-party origins", async () => {
+    const { call } = makeApp();
+    const csp = (await call("GET", "/")).headers.get("content-security-policy")!;
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("style-src 'self'");
+    expect(csp).not.toContain("unsafe-inline");
+    expect(csp).not.toContain("unsafe-eval");
+  });
+
+  it("static files are served only from the allowlist (no path traversal)", async () => {
+    const { loadStaticFiles, createApp } = await import("../src/api/app.js");
+    const files = loadStaticFiles();
+    expect([...files.keys()]).toContain("dashboard.js");
+    const { app } = makeApp();
+    for (const path of ["/static/../package.json", "/static/%2e%2e%2f.env", "/static/.env", "/static/dashboard.js/../../.env"]) {
+      expect((await app.request(path)).status).toBe(404);
+    }
+    void createApp;
+  });
+
   it("API responses are not cacheable", async () => {
     const { call } = makeApp();
     expect((await call("GET", "/api/me", "owner")).headers.get("cache-control")).toBe("no-store");
