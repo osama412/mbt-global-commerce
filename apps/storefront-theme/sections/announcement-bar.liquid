@@ -1,0 +1,8 @@
+{%- if section.settings.text != blank -%}
+  <div class="announcement mbt-on-dark" role="region" aria-label="{{ 'sections.announcement.label' | t }}">
+    <p class="mbt-eyebrow mbt-eyebrow--on-dark">{{ section.settings.text | escape }}</p>
+  </div>
+{%- endif -%}
+{% schema %}
+{ "name": "Announcement bar", "settings": [ { "type": "text", "id": "text", "label": "Text" } ] }
+{% endschema %}

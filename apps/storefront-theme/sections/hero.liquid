@@ -1,0 +1,34 @@
+<section class="hero mbt-on-dark" style="--hero-min-height: {{ section.settings.height }}vh">
+  {%- if section.settings.image != blank -%}
+    {{ section.settings.image | image_url: width: 2400 | image_tag: class: 'hero__media', loading: 'eager', fetchpriority: 'high', sizes: '100vw', widths: '750,1100,1500,2000,2400', alt: section.settings.image.alt }}
+  {%- else -%}
+    <div class="hero__media hero__media--placeholder" aria-hidden="true"></div>
+  {%- endif -%}
+  <div class="mbt-container hero__content">
+    <p class="mbt-eyebrow">{{ section.settings.eyebrow | escape }}</p>
+    <h1 class="mbt-heading hero__heading">{{ section.settings.heading | escape }}</h1>
+    <hr class="mbt-divider">
+    <p class="hero__text">{{ section.settings.text | escape }}</p>
+    <div class="hero__actions">
+      {%- if section.settings.button_label != blank -%}<a class="mbt-btn mbt-btn--gold" href="{{ section.settings.button_link | default: routes.all_products_collection_url }}">{{ section.settings.button_label | escape }}</a>{%- endif -%}
+      {%- if section.settings.button_2_label != blank -%}<a class="mbt-btn mbt-btn--outline" href="{{ section.settings.button_2_link }}">{{ section.settings.button_2_label | escape }}</a>{%- endif -%}
+    </div>
+  </div>
+</section>
+{% schema %}
+{
+  "name": "Hero",
+  "settings": [
+    { "type": "image_picker", "id": "image", "label": "Image" },
+    { "type": "text", "id": "eyebrow", "label": "Eyebrow", "default": "The Winter Collection" },
+    { "type": "text", "id": "heading", "label": "Heading", "default": "Objects of quiet distinction" },
+    { "type": "textarea", "id": "text", "label": "Text", "default": "Timepieces, leather and fragrance chosen for craft, provenance and permanence." },
+    { "type": "text", "id": "button_label", "label": "Primary button", "default": "Explore the collection" },
+    { "type": "url", "id": "button_link", "label": "Primary link" },
+    { "type": "text", "id": "button_2_label", "label": "Secondary button", "default": "Our story" },
+    { "type": "url", "id": "button_2_link", "label": "Secondary link" },
+    { "type": "range", "id": "height", "label": "Height", "min": 50, "max": 100, "step": 5, "unit": "vh", "default": 85 }
+  ],
+  "presets": [{ "name": "Hero" }]
+}
+{% endschema %}

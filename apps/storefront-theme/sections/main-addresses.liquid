@@ -1,0 +1,38 @@
+<section class="section account">
+  <div class="mbt-container mbt-container--narrow">
+    <a class="mbt-link" href="{{ routes.account_url }}">{{ 'customer.account.return' | t }}</a>
+    <h1 class="mbt-heading section__title">{{ 'customer.addresses.title' | t }}</h1>
+    {%- paginate customer.addresses by 10 -%}
+      <ul class="address-list" role="list">
+        {%- for address in customer.addresses -%}
+          <li class="address-card">
+            {%- if address == customer.default_address -%}<span class="mbt-badge mbt-badge--gold">{{ 'customer.addresses.default' | t }}</span>{%- endif -%}
+            {{ address | format_address }}
+            {%- form 'customer_address', address -%}
+              <input type="hidden" name="_method" value="delete">
+              <button class="mbt-link" type="submit">{{ 'customer.addresses.delete' | t }}</button>
+            {%- endform -%}
+          </li>
+        {%- endfor -%}
+      </ul>
+      {% render 'pagination', paginate: paginate %}
+    {%- endpaginate -%}
+    <h2 class="mbt-eyebrow">{{ 'customer.addresses.add' | t }}</h2>
+    {%- form 'customer_address', customer.new_address -%}
+      {%- if form.errors -%}<div class="form-error" role="alert">{{ form.errors | default_errors }}</div>{%- endif -%}
+      <div class="form-grid">
+        <div><label for="AddrFirst" class="mbt-eyebrow">{{ 'customer.first_name' | t }}</label><input id="AddrFirst" class="mbt-input" name="address[first_name]" autocomplete="given-name"></div>
+        <div><label for="AddrLast" class="mbt-eyebrow">{{ 'customer.last_name' | t }}</label><input id="AddrLast" class="mbt-input" name="address[last_name]" autocomplete="family-name"></div>
+        <div><label for="Addr1" class="mbt-eyebrow">{{ 'customer.addresses.address1' | t }}</label><input id="Addr1" class="mbt-input" name="address[address1]" autocomplete="address-line1"></div>
+        <div><label for="Addr2" class="mbt-eyebrow">{{ 'customer.addresses.address2' | t }}</label><input id="Addr2" class="mbt-input" name="address[address2]" autocomplete="address-line2"></div>
+        <div><label for="AddrCity" class="mbt-eyebrow">{{ 'customer.addresses.city' | t }}</label><input id="AddrCity" class="mbt-input" name="address[city]" autocomplete="address-level2"></div>
+        <div><label for="AddrZip" class="mbt-eyebrow">{{ 'customer.addresses.zip' | t }}</label><input id="AddrZip" class="mbt-input" name="address[zip]" autocomplete="postal-code"></div>
+        <div><label for="AddrCountry" class="mbt-eyebrow">{{ 'customer.addresses.country' | t }}</label><select id="AddrCountry" class="mbt-input" name="address[country]" autocomplete="country">{{ all_country_option_tags }}</select></div>
+        <div><label for="AddrPhone" class="mbt-eyebrow">{{ 'customer.addresses.phone' | t }}</label><input id="AddrPhone" class="mbt-input" type="tel" name="address[phone]" autocomplete="tel"></div>
+      </div>
+      <label class="checkbox"><input type="checkbox" name="address[default]" value="1"> {{ 'customer.addresses.set_default' | t }}</label>
+      <button class="mbt-btn mbt-btn--primary">{{ 'customer.addresses.add' | t }}</button>
+    {%- endform -%}
+  </div>
+</section>
+{% schema %}{ "name": "Addresses", "settings": [] }{% endschema %}

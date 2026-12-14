@@ -1,0 +1,104 @@
+/* GENERATED from brand/ by scripts/sync-brand.mjs. Edit brand/*.css, then run `npm run sync:brand`. */
+/* Self-hosted brand fonts (SIL Open Font License 1.1). Latin subset, variable weight. */
+@font-face { font-family: "Cormorant Garamond"; font-style: normal; font-weight: 300 700; font-display: swap; src: url("cormorant-garamond-var.woff2") format("woff2"); }
+@font-face { font-family: "Cormorant Garamond"; font-style: italic; font-weight: 300 700; font-display: swap; src: url("cormorant-garamond-italic-var.woff2") format("woff2"); }
+@font-face { font-family: "Jost"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("jost-var.woff2") format("woff2"); }
+
+/* MBT Global Commerce: design tokens (single source of truth).
+   Synced into the Shopify theme by scripts/sync-brand.mjs. */
+:root {
+  /* Charcoal black */
+  --mbt-charcoal-950: #111113;
+  --mbt-charcoal-900: #1A1A1C;  /* primary dark surface and text */
+  --mbt-charcoal-800: #242427;
+  --mbt-charcoal-700: #333337;
+  --mbt-charcoal-500: #5C5C61;  /* muted text on ivory (6.2:1) */
+  /* Champagne gold */
+  --mbt-gold-300: #E4D3AE;
+  --mbt-gold-500: #C9A96E;      /* accent on charcoal (7.8:1); decorative only on ivory */
+  --mbt-gold-700: #7D6236;      /* gold text/links on ivory (5.3:1) */
+  /* Ivory white */
+  --mbt-ivory-50:  #FFFDF8;
+  --mbt-ivory-100: #FAF6EE;     /* primary light surface */
+  --mbt-ivory-200: #F2EBDD;
+  --mbt-ivory-300: #E6DCCB;     /* hairlines on ivory */
+  --mbt-muted-on-dark: #A8A39A; /* 6.9:1 on charcoal */
+  /* Data viz: single-series mark colour, validated (lightness, chroma, contrast) on ivory */
+  --mbt-chart-gold: #A8792C;
+  /* Status */
+  --mbt-success: #3F6B4E;
+  --mbt-warning: #8A5A12;
+  --mbt-danger:  #8E2F2F;
+
+  /* Typography */
+  --mbt-font-display: "Cormorant Garamond", "Cormorant", Garamond, "Times New Roman", serif;
+  --mbt-font-body: "Jost", "Futura", "Helvetica Neue", Arial, sans-serif;
+  --mbt-text-xs: 0.75rem;
+  --mbt-text-sm: 0.875rem;
+  --mbt-text-base: 1rem;
+  --mbt-text-lg: 1.125rem;
+  --mbt-text-xl: 1.5rem;
+  --mbt-text-2xl: 2rem;
+  --mbt-text-3xl: clamp(2.25rem, 4vw, 3rem);
+  --mbt-text-hero: clamp(2.75rem, 7vw, 5.25rem);
+  --mbt-tracking-wide: 0.18em;
+  --mbt-tracking-wider: 0.32em;
+
+  /* Space, shape, motion */
+  --mbt-space-1: 0.25rem; --mbt-space-2: 0.5rem; --mbt-space-3: 0.75rem; --mbt-space-4: 1rem;
+  --mbt-space-6: 1.5rem; --mbt-space-8: 2rem; --mbt-space-12: 3rem; --mbt-space-16: 4rem; --mbt-space-24: 6rem;
+  --mbt-radius: 2px;
+  --mbt-hairline: 1px solid var(--mbt-ivory-300);
+  --mbt-hairline-gold: 1px solid var(--mbt-gold-500);
+  --mbt-shadow: 0 18px 40px -24px rgba(17, 17, 19, 0.35);
+  --mbt-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --mbt-duration: 240ms;
+  --mbt-container: 1320px;
+}
+
+/* MBT reusable UI components. Depends on tokens.css. Mirrors the Shopify theme snippets. */
+.mbt-on-dark { background: var(--mbt-charcoal-900); color: var(--mbt-ivory-100); }
+.mbt-container { max-width: var(--mbt-container); margin: 0 auto; padding: 0 var(--mbt-space-6); }
+.mbt-eyebrow { font: 500 var(--mbt-text-xs)/1 var(--mbt-font-body); letter-spacing: var(--mbt-tracking-wider); text-transform: uppercase; color: var(--mbt-gold-700); }
+.mbt-on-dark .mbt-eyebrow, .mbt-eyebrow--on-dark { color: var(--mbt-gold-500); }
+.mbt-heading { font-family: var(--mbt-font-display); font-weight: 500; line-height: 1.08; letter-spacing: -0.01em; margin: 0; }
+.mbt-divider { width: 56px; height: 1px; background: var(--mbt-gold-500); border: 0; margin: var(--mbt-space-6) 0; }
+
+.mbt-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--mbt-space-2);
+  min-height: 48px; padding: 0 var(--mbt-space-8); border-radius: var(--mbt-radius);
+  font: 500 var(--mbt-text-xs)/1 var(--mbt-font-body); letter-spacing: var(--mbt-tracking-wide); text-transform: uppercase;
+  text-decoration: none; cursor: pointer; border: 1px solid transparent;
+  transition: background var(--mbt-duration) var(--mbt-ease), color var(--mbt-duration) var(--mbt-ease), border-color var(--mbt-duration) var(--mbt-ease);
+}
+.mbt-btn--primary { background: var(--mbt-charcoal-900); color: var(--mbt-ivory-100); }
+.mbt-btn--primary:hover { background: var(--mbt-charcoal-700); }
+.mbt-btn--gold { background: var(--mbt-gold-500); color: var(--mbt-charcoal-900); }
+.mbt-btn--gold:hover { background: var(--mbt-gold-300); }
+.mbt-btn--outline { background: transparent; color: currentColor; border-color: currentColor; }
+.mbt-btn--outline:hover { background: var(--mbt-charcoal-900); color: var(--mbt-ivory-100); border-color: var(--mbt-charcoal-900); }
+.mbt-on-dark .mbt-btn--outline:hover { background: var(--mbt-ivory-100); color: var(--mbt-charcoal-900); border-color: var(--mbt-ivory-100); }
+.mbt-btn:focus-visible, .mbt-link:focus-visible, .mbt-input:focus-visible { outline: 2px solid var(--mbt-gold-500); outline-offset: 3px; }
+.mbt-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+
+.mbt-link { color: var(--mbt-gold-700); text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+
+.mbt-badge { display: inline-block; padding: 4px 10px; font: 500 10px/1.4 var(--mbt-font-body); letter-spacing: var(--mbt-tracking-wide); text-transform: uppercase; border: 1px solid currentColor; border-radius: var(--mbt-radius); }
+.mbt-badge--gold { color: var(--mbt-gold-700); }
+.mbt-badge--dark { background: var(--mbt-charcoal-900); color: var(--mbt-gold-500); border-color: var(--mbt-charcoal-900); }
+
+.mbt-input { width: 100%; min-height: 48px; padding: 0 var(--mbt-space-4); background: var(--mbt-ivory-50); border: var(--mbt-hairline); border-radius: var(--mbt-radius); font: 400 var(--mbt-text-base) var(--mbt-font-body); color: var(--mbt-charcoal-900); }
+.mbt-input::placeholder { color: var(--mbt-charcoal-500); }
+
+.mbt-card { display: block; color: inherit; text-decoration: none; }
+.mbt-card__media { position: relative; aspect-ratio: 4 / 5; overflow: hidden; background: var(--mbt-ivory-200); }
+.mbt-card__media > :not(.mbt-card__badge) { width: 100%; height: 100%; object-fit: cover; transition: transform 900ms var(--mbt-ease); }
+.mbt-card:hover .mbt-card__media > :not(.mbt-card__badge) { transform: scale(1.04); }
+.mbt-card__badge { position: absolute; top: var(--mbt-space-3); left: var(--mbt-space-3); }
+.mbt-card__body { padding-top: var(--mbt-space-4); }
+.mbt-card__vendor { font: 500 10px/1 var(--mbt-font-body); letter-spacing: var(--mbt-tracking-wider); text-transform: uppercase; color: var(--mbt-charcoal-500); }
+.mbt-card__title { font: 500 var(--mbt-text-lg)/1.3 var(--mbt-font-display); margin: var(--mbt-space-2) 0; }
+.mbt-price { font: 400 var(--mbt-text-sm)/1 var(--mbt-font-body); letter-spacing: 0.04em; }
+.mbt-price s { color: var(--mbt-charcoal-500); margin-left: var(--mbt-space-2); }
+
+@media (prefers-reduced-motion: reduce) { .mbt-card__media > :not(.mbt-card__badge), .mbt-btn { transition: none; } }

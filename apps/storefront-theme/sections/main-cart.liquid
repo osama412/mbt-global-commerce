@@ -1,0 +1,52 @@
+<section class="section main-cart">
+  <div class="mbt-container">
+    <h1 class="mbt-heading section__title">{{ 'cart.title' | t }}</h1>
+    {%- if cart.item_count > 0 -%}
+      <form action="{{ routes.cart_url }}" method="post" class="cart" novalidate>
+        <table class="cart-table">
+          <thead><tr><th scope="col">{{ 'cart.product' | t }}</th><th scope="col">{{ 'cart.quantity' | t }}</th><th scope="col" class="text-right">{{ 'cart.total' | t }}</th></tr></thead>
+          <tbody>
+            {%- for item in cart.items -%}
+              <tr>
+                <td class="cart-item">
+                  {%- if item.image -%}{{ item.image | image_url: width: 240 | image_tag: loading: 'lazy', class: 'cart-item__img', alt: item.title }}{%- endif -%}
+                  <div>
+                    <a class="cart-item__title" href="{{ item.url }}">{{ item.product.title | escape }}</a>
+                    {%- unless item.product.has_only_default_variant -%}<p class="cart-item__variant">{{ item.variant.title | escape }}</p>{%- endunless -%}
+                    {% render 'price', variant: item.variant %}
+                  </div>
+                </td>
+                <td>
+                  <label for="Qty-{{ item.key }}" class="visually-hidden">{{ 'cart.quantity' | t }}</label>
+                  <input id="Qty-{{ item.key }}" class="mbt-input cart-qty" type="number" name="updates[]" value="{{ item.quantity }}" min="0">
+                  <a class="mbt-link cart-remove" href="{{ item.url_to_remove }}">{{ 'cart.remove' | t }}</a>
+                </td>
+                <td class="text-right">{{ item.final_line_price | money }}</td>
+              </tr>
+            {%- endfor -%}
+          </tbody>
+        </table>
+        <div class="cart-footer">
+          <div class="cart-note">
+            <label for="CartNote" class="mbt-eyebrow">{{ 'cart.note' | t }}</label>
+            <textarea id="CartNote" class="mbt-input" name="note" rows="3">{{ cart.note }}</textarea>
+          </div>
+          <div class="cart-summary">
+            <p class="cart-summary__row"><span>{{ 'cart.subtotal' | t }}</span><span>{{ cart.total_price | money_with_currency }}</span></p>
+            <p class="cart-summary__fine">{{ 'cart.taxes_shipping_at_checkout' | t }}</p>
+            <button type="submit" name="update" class="mbt-btn mbt-btn--outline">{{ 'cart.update' | t }}</button>
+            {%- comment -%} Native Shopify checkout. Payment is never handled by this theme. {%- endcomment -%}
+            <button type="submit" name="checkout" class="mbt-btn mbt-btn--primary">{{ 'cart.checkout' | t }}</button>
+            {%- if additional_checkout_buttons -%}<div class="additional-checkout">{{ content_for_additional_checkout_buttons }}</div>{%- endif -%}
+          </div>
+        </div>
+      </form>
+    {%- else -%}
+      <div class="empty-state">
+        <p>{{ 'cart.empty' | t }}</p>
+        <a class="mbt-btn mbt-btn--primary" href="{{ routes.all_products_collection_url }}">{{ 'cart.continue' | t }}</a>
+      </div>
+    {%- endif -%}
+  </div>
+</section>
+{% schema %}{ "name": "Cart", "settings": [] }{% endschema %}

@@ -1,0 +1,13 @@
+<section class="section">
+  <div class="mbt-container">
+    <h1 class="mbt-heading section__title">{{ 'collections.all' | t }}</h1>
+    <ul class="category-tiles__grid" role="list">
+      {%- for collection in collections -%}
+        <li><a class="category-tile" href="{{ collection.url }}">
+          <div class="category-tile__media">{%- if collection.featured_image -%}{{ collection.featured_image | image_url: width: 900 | image_tag: loading: 'lazy', alt: collection.title }}{%- else -%}<div class="placeholder"></div>{%- endif -%}</div>
+          <span class="category-tile__label">{{ collection.title | escape }}</span></a></li>
+      {%- endfor -%}
+    </ul>
+  </div>
+</section>
+{% schema %}{ "name": "Collections list", "settings": [] }{% endschema %}

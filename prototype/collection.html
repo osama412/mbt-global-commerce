@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collection · MBT Global Commerce (prototype)</title>
+<link rel="stylesheet" href="assets/fonts.css"><link rel="stylesheet" href="../brand/tokens.css"><link rel="stylesheet" href="../brand/components.css"><link rel="stylesheet" href="../apps/storefront-theme/assets/theme.css"><link rel="stylesheet" href="assets/prototype.css">
+<script src="assets/prototype.js" defer></script></head>
+<body>
+<p class="announcement mbt-on-dark"><span class="mbt-eyebrow mbt-eyebrow--on-dark">Complimentary insured delivery on orders over $250</span></p>
+<header class="site-header"><div class="mbt-container site-header__inner">
+  <button class="site-header__toggle" type="button" aria-controls="SiteNav" aria-expanded="false" data-nav-toggle><span class="visually-hidden">Menu</span><svg width="22" height="22" viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h18" stroke="currentColor" stroke-width="1.2"/></svg></button>
+  <nav id="SiteNav" class="site-nav" aria-label="Primary"><ul class="site-nav__list">
+    <li><a class="site-nav__link" href="collection.html?c=Watches">Watches</a></li><li><a class="site-nav__link" href="collection.html?c=Leather%20Goods">Leather</a></li>
+    <li><a class="site-nav__link" href="collection.html?c=Fragrance">Fragrance</a></li><li><a class="site-nav__link" href="collection.html?c=Home">Home</a></li><li><a class="site-nav__link" href="about.html">The House</a></li></ul></nav>
+  <a href="index.html" class="site-header__logo" aria-label="MBT Global Commerce"><span class="wordmark"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Global Commerce</span></span></a>
+  <div class="site-header__icons">
+    <a class="icon-link" href="collection.html#search"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="visually-hidden">Search</span></a>
+    <a class="icon-link" href="account.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><span class="visually-hidden">Account</span></a>
+    <a class="icon-link" href="cart.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M5 8h14l-1 13H6L5 8z"/><path d="M9 8V6a3 3 0 016 0v2"/></svg><span class="visually-hidden">Bag</span><span class="cart-count" data-cart-count hidden>0</span></a>
+  </div></div></header>
+<main id="MainContent">
+<section class="section main-collection"><div class="mbt-container">
+  <header class="collection-hero"><p class="mbt-eyebrow">Collection</p><h1 class="mbt-heading section__title" id="CollectionTitle">All pieces</h1></header>
+  <form id="search" class="search-form" role="search" style="margin:2rem 0 3rem" onsubmit="event.preventDefault()"><label class="visually-hidden" for="q">Search</label><input id="q" class="mbt-input" type="search" placeholder="Search watches, leather, fragrance…"></form>
+  <div class="collection-layout"><aside class="facets" aria-label="Filters"><form id="facets">
+    <div class="facets__sort"><label for="sort" class="mbt-eyebrow">Sort by</label><select id="sort" class="mbt-input"><option value="featured">Featured</option><option value="price-asc">Price, low to high</option><option value="price-desc">Price, high to low</option><option value="title">Alphabetically</option></select></div>
+    <details class="facet" open><summary class="mbt-eyebrow">Category</summary><ul id="f-category"></ul></details>
+    <details class="facet" open><summary class="mbt-eyebrow">Material</summary><ul id="f-material"></ul></details>
+    <details class="facet" open><summary class="mbt-eyebrow">Availability</summary><ul><li><label class="checkbox"><input type="checkbox" id="instock"> In stock only</label></li></ul></details>
+    <details class="facet" open><summary class="mbt-eyebrow">Price</summary><div class="facet__price"><label>From <input class="mbt-input" id="pmin" type="number" min="0" placeholder="0"></label><label>To <input class="mbt-input" id="pmax" type="number" min="0" placeholder="1000"></label></div></details>
+    <button type="reset" class="mbt-link" style="background:none;border:0;padding:1rem 0;cursor:pointer">Clear filters</button></form></aside>
+  <div><p class="results-count" role="status" id="count"></p><ul class="product-grid product-grid--3" id="results"></ul></div></div></div></section>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const { PRODUCTS, card } = window.MBT; const params = new URLSearchParams(location.search);
+  const facet = (id, key) => { const vals = [...new Set(PRODUCTS.map((p) => p[key]))].sort();
+    document.getElementById(id).innerHTML = vals.map((v) => `<li><label class="checkbox"><input type="checkbox" name="${key}" value="${v}" ${params.get("c") === v ? "checked" : ""}> ${v} <span class="facet__count">(${PRODUCTS.filter((p) => p[key] === v).length})</span></label></li>`).join(""); };
+  facet("f-category", "category"); facet("f-material", "material");
+  if (params.get("c")) document.getElementById("CollectionTitle").textContent = params.get("c");
+  const render = () => { const checked = (n) => [...document.querySelectorAll(`input[name=${n}]:checked`)].map((i) => i.value);
+    const cats = checked("category"), mats = checked("material"), q = document.getElementById("q").value.trim().toLowerCase();
+    const min = Number(document.getElementById("pmin").value) || 0, max = Number(document.getElementById("pmax").value) || Infinity;
+    let r = PRODUCTS.filter((p) => (!cats.length || cats.includes(p.category)) && (!mats.length || mats.includes(p.material)) && (!document.getElementById("instock").checked || !p.soldOut) && p.price >= min && p.price <= max && (!q || (p.title + p.vendor + p.category).toLowerCase().includes(q)));
+    const s = document.getElementById("sort").value; if (s === "price-asc") r.sort((a, b) => a.price - b.price); if (s === "price-desc") r.sort((a, b) => b.price - a.price); if (s === "title") r.sort((a, b) => a.title.localeCompare(b.title));
+    document.getElementById("count").textContent = `${r.length} ${r.length === 1 ? "piece" : "pieces"}`;
+    document.getElementById("results").innerHTML = r.length ? r.map((p) => `<li>${card(p)}</li>`).join("") : `<li class="empty-state">No pieces match these filters.</li>`; };
+  document.getElementById("facets").addEventListener("input", render); document.getElementById("q").addEventListener("input", render);
+  document.getElementById("facets").addEventListener("reset", () => setTimeout(render)); render();
+  if (location.hash === "#search") document.getElementById("q").focus();
+});
+</script>
+</main>
+<section class="newsletter section"><div class="mbt-container newsletter__inner"><p class="mbt-eyebrow">Correspondence</p><h2 class="mbt-heading newsletter__heading">The MBT Letter</h2><p class="newsletter__text">New arrivals, private previews and notes from our atelier. Never more than twice a month.</p><form class="newsletter__form" onsubmit="event.preventDefault();this.innerHTML=&quot;<p class=form-success>Thank you. You are on the list.</p>&quot;"><label class="visually-hidden" for="nl">Email</label><input id="nl" class="mbt-input" type="email" required placeholder="Email"><button class="mbt-btn mbt-btn--primary">Subscribe</button></form></div></section>
+<footer class="site-footer mbt-on-dark"><div class="mbt-container site-footer__grid">
+  <div><span class="wordmark wordmark--light"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Global Commerce</span></span><p class="site-footer__note">Objects of quiet distinction, curated for permanence.</p></div>
+  <nav><p class="mbt-eyebrow">Shop</p><ul><li><a href="collection.html?c=Watches">Watches</a></li><li><a href="collection.html?c=Leather%20Goods">Leather Goods</a></li><li><a href="collection.html?c=Fragrance">Fragrance</a></li><li><a href="collection.html">All pieces</a></li></ul></nav>
+  <nav><p class="mbt-eyebrow">Client care</p><ul><li><a href="contact.html">Contact</a></li><li><a href="account.html">Account</a></li><li><a href="policies.html#shipping">Shipping policy</a></li><li><a href="policies.html#refund">Refund policy</a></li><li><a href="policies.html#privacy">Privacy policy</a></li><li><a href="policies.html#terms">Terms of service</a></li></ul></nav>
+</div><div class="mbt-container site-footer__legal"><small>&copy; 2026 MBT Global Commerce Inc. All rights reserved.</small><small>PROTOTYPE: demo products, no real checkout</small></div></footer>
+</body></html>

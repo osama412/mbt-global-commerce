@@ -1,0 +1,8 @@
+{%- comment -%} Accepts: variant (required), product (optional, enables "from" pricing). {%- endcomment -%}
+<p class="mbt-price">
+  {%- if product and product.price_varies -%}{{ 'products.from' | t }} {{ product.price_min | money }}
+  {%- else -%}
+    <span>{{ variant.price | money }}</span>
+    {%- if variant.compare_at_price > variant.price -%}<s><span class="visually-hidden">{{ 'products.regular_price' | t }}</span>{{ variant.compare_at_price | money }}</s>{%- endif -%}
+  {%- endif -%}
+</p>

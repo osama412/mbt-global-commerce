@@ -1,0 +1,9 @@
+{
+  "type": "footer",
+  "name": "Footer group",
+  "sections": {
+    "newsletter": { "type": "newsletter", "settings": { "heading": "The MBT Letter", "text": "New arrivals, private previews and notes from our atelier. Never more than twice a month." } },
+    "footer": { "type": "footer", "settings": { "menu": "footer", "care_menu": "customer-care" } }
+  },
+  "order": ["newsletter", "footer"]
+}

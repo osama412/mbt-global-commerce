@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="MBT">
+  <rect width="512" height="512" fill="#1A1A1C"/>
+  <rect x="56" y="56" width="400" height="400" fill="none" stroke="#C9A96E" stroke-width="4"/>
+  <text x="262" y="292" text-anchor="middle" font-family="Cormorant Garamond, Georgia, serif" font-size="150" font-weight="500" letter-spacing="24" fill="#F7F2EA">MBT</text>
+  <line x1="176" y1="336" x2="336" y2="336" stroke="#C9A96E" stroke-width="3"/>
+</svg>

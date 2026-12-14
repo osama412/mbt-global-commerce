@@ -1,0 +1,17 @@
+[
+  {
+    "name": "theme_info",
+    "theme_name": "MBT Maison",
+    "theme_version": "0.1.0",
+    "theme_author": "MBT Global Commerce",
+    "theme_documentation_url": "https://help.shopify.com/manual/online-store/themes",
+    "theme_support_url": "https://help.shopify.com"
+  },
+  {
+    "name": "Brand",
+    "settings": [
+      { "type": "image_picker", "id": "favicon", "label": "Favicon" },
+      { "type": "paragraph", "content": "Colours and type come from brand/tokens.css (synced to assets/mbt-brand.css). Change them in the repository, not here, to keep the brand consistent across store, dashboard and marketplaces." }
+    ]
+  }
+]

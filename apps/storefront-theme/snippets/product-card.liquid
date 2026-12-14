@@ -1,0 +1,27 @@
+{%- comment -%} Renders a product card. Accepts: product (product object or blank for placeholder). {%- endcomment -%}
+{%- if product != blank -%}
+  <a class="mbt-card" href="{{ product.url }}">
+    <div class="mbt-card__media">
+      {%- if product.featured_media -%}
+        {{ product.featured_media | image_url: width: 900 | image_tag: loading: 'lazy', sizes: '(min-width: 990px) 25vw, 50vw', widths: '360,540,720,900', alt: product.featured_media.alt | default: product.title }}
+      {%- else -%}<div class="placeholder"></div>{%- endif -%}
+      {%- if product.available == false -%}
+        <span class="mbt-card__badge mbt-badge mbt-badge--dark">{{ 'products.sold_out' | t }}</span>
+      {%- elsif product.compare_at_price > product.price -%}
+        <span class="mbt-card__badge mbt-badge mbt-badge--dark">{{ 'products.private_sale' | t }}</span>
+      {%- elsif product.tags contains 'new' -%}
+        <span class="mbt-card__badge mbt-badge mbt-badge--dark">{{ 'products.new' | t }}</span>
+      {%- endif -%}
+    </div>
+    <div class="mbt-card__body">
+      {%- if product.vendor != blank -%}<p class="mbt-card__vendor">{{ product.vendor | escape }}</p>{%- endif -%}
+      <h3 class="mbt-card__title">{{ product.title | escape }}</h3>
+      {% render 'price', variant: product.selected_or_first_available_variant, product: product %}
+    </div>
+  </a>
+{%- else -%}
+  <div class="mbt-card" aria-hidden="true">
+    <div class="mbt-card__media"><div class="placeholder"></div></div>
+    <div class="mbt-card__body"><p class="mbt-card__vendor">MBT</p><h3 class="mbt-card__title">{{ 'products.placeholder' | t }}</h3><p class="mbt-price">$0.00</p></div>
+  </div>
+{%- endif -%}

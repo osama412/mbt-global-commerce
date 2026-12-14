@@ -1,0 +1,13 @@
+{%- layout none -%}
+<!doctype html>
+<html lang="{{ request.locale.iso_code }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ 'gift_card.title' | t }} &ndash; {{ shop.name }}</title>{{ 'mbt-brand.css' | asset_url | stylesheet_tag }}{{ 'theme.css' | asset_url | stylesheet_tag }}{{ content_for_header }}</head>
+<body class="mbt-on-dark password-page"><main class="password">
+  <span class="wordmark wordmark--light"><span class="wordmark__mbt">MBT</span><span class="wordmark__sub">Global Commerce</span></span>
+  <hr class="mbt-divider">
+  <p class="mbt-eyebrow">{{ 'gift_card.title' | t }}</p>
+  <p class="mbt-heading" style="font-size:2.5rem">{{ gift_card.balance | money }}</p>
+  {%- if gift_card.expired -%}<p>{{ 'gift_card.expired' | t }}</p>{%- endif -%}
+  <p><code>{{ gift_card.code | format_code }}</code></p>
+  <a class="mbt-btn mbt-btn--gold" href="{{ shop.url }}">{{ 'gift_card.shop' | t }}</a>
+</main></body></html>

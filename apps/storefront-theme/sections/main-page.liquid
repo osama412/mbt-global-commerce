@@ -1,0 +1,9 @@
+<section class="section main-page">
+  <div class="mbt-container mbt-container--narrow">
+    <p class="mbt-eyebrow">{{ shop.name | escape }}</p>
+    <h1 class="mbt-heading section__title">{{ page.title | escape }}</h1>
+    <hr class="mbt-divider">
+    <div class="rte">{{ page.content }}</div>
+  </div>
+</section>
+{% schema %}{ "name": "Page", "settings": [] }{% endschema %}

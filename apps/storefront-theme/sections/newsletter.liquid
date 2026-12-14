@@ -1,0 +1,26 @@
+<section class="newsletter section">
+  <div class="mbt-container newsletter__inner">
+    <p class="mbt-eyebrow">{{ 'sections.newsletter.eyebrow' | t }}</p>
+    <h2 class="mbt-heading newsletter__heading">{{ section.settings.heading | escape }}</h2>
+    <p class="newsletter__text">{{ section.settings.text | escape }}</p>
+    {%- form 'customer', class: 'newsletter__form' -%}
+      <input type="hidden" name="contact[tags]" value="newsletter">
+      <label for="NewsletterEmail-{{ section.id }}" class="visually-hidden">{{ 'customer.email' | t }}</label>
+      <input id="NewsletterEmail-{{ section.id }}" class="mbt-input" type="email" name="contact[email]" required autocomplete="email" placeholder="{{ 'customer.email' | t }}">
+      <button class="mbt-btn mbt-btn--primary" type="submit">{{ 'sections.newsletter.subscribe' | t }}</button>
+      {%- if form.posted_successfully? -%}<p class="form-success" role="status">{{ 'sections.newsletter.success' | t }}</p>{%- endif -%}
+      {%- if form.errors -%}<p class="form-error" role="alert">{{ form.errors | default_errors }}</p>{%- endif -%}
+    {%- endform -%}
+    <p class="newsletter__fine">{{ 'sections.newsletter.consent' | t }}</p>
+  </div>
+</section>
+{% schema %}
+{
+  "name": "Newsletter",
+  "settings": [
+    { "type": "text", "id": "heading", "label": "Heading", "default": "The MBT Letter" },
+    { "type": "textarea", "id": "text", "label": "Text" }
+  ],
+  "presets": [{ "name": "Newsletter" }]
+}
+{% endschema %}

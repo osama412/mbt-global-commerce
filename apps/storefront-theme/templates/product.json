@@ -1,0 +1,1 @@
+{ "sections": { "main": { "type": "main-product", "settings": {} }, "related": { "type": "featured-collection", "settings": { "eyebrow": "You may also admire", "limit": 4 } } }, "order": ["main", "related"] }

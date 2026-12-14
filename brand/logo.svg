@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 96" role="img" aria-labelledby="t">
+  <title id="t">MBT Global Commerce</title>
+  <g fill="none" stroke="#C9A96E" stroke-width="1.25">
+    <rect x="4.5" y="4.5" width="87" height="87"/>
+    <rect x="10.5" y="10.5" width="75" height="75"/>
+  </g>
+  <text x="48" y="60" text-anchor="middle" font-family="Cormorant Garamond, Garamond, serif" font-size="34" font-weight="500" letter-spacing="2" fill="#C9A96E">MBT</text>
+  <text x="114" y="50" font-family="Cormorant Garamond, Garamond, serif" font-size="38" font-weight="500" letter-spacing="9" fill="currentColor">MBT</text>
+  <text x="115" y="74" font-family="Jost, Futura, Arial, sans-serif" font-size="11.5" font-weight="500" letter-spacing="5.2" fill="#C9A96E">GLOBAL COMMERCE</text>
+</svg>

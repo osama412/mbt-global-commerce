@@ -1,0 +1,24 @@
+<section class="section contact">
+  <div class="mbt-container mbt-container--narrow">
+    <p class="mbt-eyebrow">{{ 'contact.eyebrow' | t }}</p>
+    <h1 class="mbt-heading section__title">{{ page.title | default: section.settings.heading | escape }}</h1>
+    <div class="rte">{{ page.content }}</div>
+    {%- form 'contact', class: 'contact-form' -%}
+      {%- if form.posted_successfully? -%}<p class="form-success" role="status">{{ 'contact.success' | t }}</p>{%- endif -%}
+      {%- if form.errors -%}<div class="form-error" role="alert">{{ form.errors | default_errors }}</div>{%- endif -%}
+      <div class="form-grid">
+        <div><label for="ContactName" class="mbt-eyebrow">{{ 'contact.name' | t }}</label><input id="ContactName" class="mbt-input" name="contact[name]" autocomplete="name" value="{{ form.name }}"></div>
+        <div><label for="ContactEmail" class="mbt-eyebrow">{{ 'customer.email' | t }} *</label><input id="ContactEmail" class="mbt-input" type="email" name="contact[email]" required autocomplete="email" value="{{ form.email }}"></div>
+        <div><label for="ContactOrder" class="mbt-eyebrow">{{ 'contact.order' | t }}</label><input id="ContactOrder" class="mbt-input" name="contact[order_number]" value="{{ form.order_number }}"></div>
+        <div><label for="ContactTopic" class="mbt-eyebrow">{{ 'contact.topic' | t }}</label>
+          <select id="ContactTopic" class="mbt-input" name="contact[topic]">
+            <option>{{ 'contact.topic_order' | t }}</option><option>{{ 'contact.topic_product' | t }}</option><option>{{ 'contact.topic_returns' | t }}</option><option>{{ 'contact.topic_other' | t }}</option>
+          </select></div>
+      </div>
+      <label for="ContactBody" class="mbt-eyebrow">{{ 'contact.message' | t }} *</label>
+      <textarea id="ContactBody" class="mbt-input" name="contact[body]" rows="6" required>{{ form.body }}</textarea>
+      <button type="submit" class="mbt-btn mbt-btn--primary">{{ 'contact.send' | t }}</button>
+    {%- endform -%}
+  </div>
+</section>
+{% schema %}{ "name": "Contact form", "settings": [ { "type": "text", "id": "heading", "label": "Heading", "default": "Client Care" } ] }{% endschema %}
