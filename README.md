@@ -69,6 +69,7 @@ shopify theme dev --path apps/storefront-theme --store your-dev-store.myshopify.
 | `npm run notify:daily` | Email yesterday's summary to the owner (Railway cron: `notify:daily:prod`) |
 | `npm run db:migrate` | Apply pending migrations in `db/migrations/` |
 | `npm run db:restore -- --file F --yes-replace-all-data` | Restore an encrypted backup (needs `BACKUP_PASSPHRASE`; replaces all data) |
+| `npm run email:check` | Ask Resend whether the configured key is valid (prints only its length and last 4 characters; sends no email) |
 | `npm run db:seed` | Load demonstration catalog and orders (refused in production) |
 | `npm run user:create-owner -- --email … --name …` | Create the first owner account |
 | `npm test` | Vitest suite (no network; AI is faked) |

@@ -1,3 +1,4 @@
+import { emailStartupReport } from "../notify/email.js";
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import type { Context } from "hono";
@@ -113,6 +114,8 @@ const hostname = env.HOST ?? (production ? "0.0.0.0" : "127.0.0.1");
 serve({ fetch: app.fetch, port, hostname }, () => {
   console.log(`MBT owner dashboard listening on ${hostname}:${port} (database: ${db.kind}, AI: ${rt.llm.model}, email: ${rt.mailer.kind}, Shopify: ${shopify.authMode})`);
 });
+// Email diagnosis in the deploy log: the key's shape (never the key) and whether Resend accepts it. Sends no email.
+void emailStartupReport(rt.mailer).then((lines) => lines.forEach((l) => console.log(l))).catch(() => undefined);
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => { scheduler.stopTimer(); void rt.close().finally(() => process.exit(0)); });

@@ -24,6 +24,8 @@
     "db:migrate:prod": "node dist/cli/migrate.js",
     "notify:daily": "tsx src/cli/daily-summary.ts",
     "notify:daily:prod": "node dist/cli/daily-summary.js",
+    "email:check": "tsx src/cli/email-check.ts",
+    "email:check:prod": "node dist/cli/email-check.js",
     "db:restore": "tsx src/cli/restore-backup.ts"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { LogMailer, ResendMailer, mailerFromEnv } from "../src/notify/email.js";
+import { LogMailer, ResendMailer, emailStartupReport, inspectApiKey, mailerFromEnv } from "../src/notify/email.js";
 import { Notifier } from "../src/notify/notifier.js";
 import { MemoryUsers } from "../src/db/memory.js";
 import { ShopifyAdapter, mapShopifyWebhookOrder, shopifyConfigFromEnv, verifyShopifyHmac } from "../src/marketplaces/adapters/shopify.js";
@@ -16,6 +16,74 @@ function fakeFetch(respond: (url: string, init: RequestInit) => Response | Promi
   return { fn, calls };
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+describe("Resend key diagnostics (no secrets in output)", () => {
+  const KEY = "re_FAKE1234_abcdefghijklmnopqrstuv";
+  const msg = { to: ["owner@mbt.test"], subject: "s", text: "t", tag: "password_reset" };
+  const err = (status: number, name: string, message: string) => json({ statusCode: status, name, message }, status);
+
+  it("removes invisible characters an iPhone adds around a pasted key, including a non-breaking space", async () => {
+    for (const pasted of [`${KEY}\u00a0`, ` ${KEY}\n`, `\ufeff${KEY}\u200b`, `${KEY}\t `]) {
+      const { fn, calls } = fakeFetch(() => json({ id: "e1" }));
+      const m = new ResendMailer({ apiKey: pasted, from: " MBT <onboarding@resend.dev>\u00a0", fetch: fn });
+      expect(m.keyFacts).toMatchObject({ junkAtEnds: true, problems: [], cleanedLength: KEY.length, last4: "stuv" });
+      expect(await m.send(msg)).toEqual({ status: "sent", id: "e1" });
+      expect((calls[0]!.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
+      expect(JSON.parse(String(calls[0]!.init.body)).from).toBe("MBT <onboarding@resend.dev>");
+    }
+  });
+
+  it("refuses to use a key with quotes or characters inside it, without calling Resend", async () => {
+    for (const [bad, problem] of [[`${KEY}"`, /quotation/], [`re_FAKE 1234_abcdefghijklmnop`, /space/], [`re_FAKE\u00a01234_abcdefghijklmnop`, /space/], ["re_FAKE1234_abcdéfghijklmnop", /non-English/]] as const) {
+      const { fn, calls } = fakeFetch(() => json({ id: "never" }));
+      const m = new ResendMailer({ apiKey: bad, from: "a@mbt.test", fetch: fn });
+      const r = await m.send(msg);
+      expect(r.status).toBe("failed");
+      expect(r.status === "failed" && r.reason).toMatch(problem);
+      expect((await m.checkKey()).verdict).toBe("error");
+      expect(calls).toHaveLength(0);
+    }
+    expect(inspectApiKey("sk_wrong").startsWithRe).toBe(false);
+  });
+
+  it("logs Resend's error type for authentication failures, but never other providers' messages", async () => {
+    const m401 = new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fakeFetch(() => err(401, "validation_error", "API key is invalid")).fn });
+    expect(await m401.send(msg)).toEqual({ status: "failed", reason: "Resend returned 401 (validation_error: API key is invalid)" });
+    const m422 = new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fakeFetch(() => err(422, "validation_error", "Invalid `to` owner@mbt.test")).fn });
+    expect(await m422.send(msg)).toEqual({ status: "failed", reason: "Resend returned 422 (validation_error)" });
+    const odd = new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fakeFetch(() => json({ name: "<script>", message: KEY }, 401)).fn });
+    expect(await odd.send(msg)).toEqual({ status: "failed", reason: "Resend returned 401" });
+  });
+
+  it("checks the key with Resend without sending an email, and reads each answer correctly", async () => {
+    const check = async (res: () => Response) => {
+      const { fn, calls } = fakeFetch(res);
+      const r = await new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fn }).checkKey();
+      expect(calls[0]!.url).toBe("https://api.resend.com/domains");
+      expect(calls[0]!.init.method).toBe("GET");
+      expect((calls[0]!.init.headers as Record<string, string>)["User-Agent"]).toMatch(/^mbt-global-commerce/);
+      return r;
+    };
+    expect(await check(() => json({ data: [] }))).toEqual({ verdict: "valid", access: "full" });
+    expect(await check(() => err(401, "restricted_api_key", "This API key is restricted to only send emails"))).toEqual({ verdict: "valid", access: "sending_only" });
+    expect(await check(() => err(401, "validation_error", "API key is invalid"))).toMatchObject({ verdict: "rejected", status: 401, detail: "validation_error: API key is invalid" });
+    expect(await check(() => err(401, "missing_api_key", "Missing API key in the authorization header"))).toMatchObject({ verdict: "rejected", detail: expect.stringMatching(/^missing_api_key/) });
+    expect(await check(() => err(403, "restricted_api_key", "API key is not active"))).toMatchObject({ verdict: "inactive", status: 403 });
+    expect(await new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fakeFetch(() => { throw new TypeError("fetch failed"); }).fn }).checkKey())
+      .toEqual({ verdict: "error", status: null, detail: "network error" });
+  });
+
+  it("writes a startup report with the key's length and last 4 characters only", async () => {
+    const m = new ResendMailer({ apiKey: `${KEY}\u00a0`, from: "MBT <onboarding@resend.dev>", fetch: fakeFetch(() => err(401, "validation_error", "API key is invalid")).fn });
+    const lines = await emailStartupReport(m);
+    const out = lines.join("\n");
+    expect(out).toContain(`${KEY.length} characters, ends in stuv, 1 invisible character(s) at the ends were removed, format looks right`);
+    expect(out).toContain("sender domain resend.dev");
+    expect(out).toContain("Resend did not accept this key: rejected (401), validation_error: API key is invalid");
+    expect(out).not.toContain(KEY.slice(0, -4));
+    expect(await emailStartupReport(new LogMailer())).toEqual([]);
+  });
+});
 
 describe("Resend email", () => {
   it("sends through the Resend API with the key in the Authorization header and an idempotency key", async () => {
