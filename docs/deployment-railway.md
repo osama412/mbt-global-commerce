@@ -187,6 +187,28 @@ authenticator code. Sessions end after 30 minutes of inactivity. Search engines 
 4. In Railway, set `RESEND_API_KEY` (seal it) and `EMAIL_FROM`.
 5. To test, open **Connections → Send today's summary now**.
 
+### If email does not arrive
+After every deploy, the log shows two lines about email. They never contain the key, only its length and its last
+4 characters:
+
+```
+Email: Resend key 36 characters, ends in AB12, format looks right; sender domain resend.dev.
+Email: Resend accepts this key (sending access).
+```
+
+| Log says | Meaning | What to do |
+|---|---|---|
+| `invisible character(s) at the ends were removed` | The paste added a space or line break. The app now removes it | Nothing |
+| `PROBLEM: it contains a quotation mark` / `a space…` | The value has extra characters inside | Paste the key again, on its own |
+| `ends in XXXX` differs from your saved copy | Railway is using a different value from the one you saved | Look for a second `RESEND_API_KEY` under **Shared Variables**, which a service variable overrides |
+| `did not accept this key: rejected (401), validation_error: API key is invalid` | Resend has no active key with this value | Create a key, save it in Passwords first, then paste it into Railway |
+| `rejected (401), missing_api_key` | The key did not reach Resend | Report it; this would be an app problem |
+| `inactive (403)` | The key was disabled in Resend | Create a new key |
+| `Resend returned 403 (validation_error…)` when sending | The test sender can only email the Resend account's own address | Use the same email for Resend and your owner account, or verify a domain |
+
+With the Railway CLI on a computer, `railway ssh` and then `npm run email:check:prod` prints the same check from the
+running service. It sends no email.
+
 ## 6. Claude with a $20 monthly / $3 daily limit 💳
 1. Go to **https://console.anthropic.com**, then **Billing**, and add credit.
 2. Go to **Limits** and set a monthly spend limit of $25. This is a second safety net above the app's $20.
