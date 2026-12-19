@@ -126,7 +126,12 @@ Expect about an hour. You need the laptop, your Passwords app and a backup that 
 
 ### Step 1. Choose the backup and note its migrations
 
-Run section 2 on the newest backup you have. Note the **Schema** line, for example `Migrations 001_… 005_account_security`. A backup can only be restored into a database at exactly the same migrations. Step 3 makes sure of that.
+Run section 2 on the newest backup you have. Note two lines:
+
+- **Schema**, for example `Migrations 001, 002, 003, 004, 005`. A backup can only be restored into a database at exactly the same migrations. Step 3 makes sure of that.
+- **Version**, for example `Made by code commit 028b9b4d… (schema 005_account_security)`. This is the exact code that made the backup. The nightly backup email shows the same line, so you can see it without decrypting anything. Backups made before this was recorded say "not recorded"; for those, use the Schema line as described in Step 3.
+
+To look at or download that exact code, open `https://github.com/osama412/mbt-global-commerce/tree/<commit>` in a browser, or on the laptop run `git fetch` then `git checkout <commit>`.
 
 ### Step 2. Create the new Railway project
 
@@ -144,7 +149,8 @@ Run section 2 on the newest backup you have. Note the **Schema** line, for examp
 Railway deploys the newest code and runs the database migrations before starting.
 
 - If the newest code has **the same** migrations as the backup (compare `db/migrations` on GitHub with the Schema line), the normal deploy is right.
-- If the newest code has **more** migrations than the backup, deploy the older version first: in the app service's **Settings**, set the source to the last commit that had only the backup's migrations, deploy, restore (Step 4), then switch back to `main`. The new migrations then run on your restored data.
+- If the newest code has **more** migrations than the backup, deploy the backup's own code version first: the commit on the **Version** line. (For an older backup without one, use the last commit whose `db/migrations` folder ends at the backup's newest migration.) Ask for help pinning a Railway deploy to a commit if needed, or create a branch at that commit on GitHub and point the service at it. Deploy, restore (Step 4), then switch back to `main`. The newer migrations then run on your restored data.
+- After any deploy, the deploy log's start-up line ends with `code: <commit>`, so you can confirm which version is running.
 
 Wait for the deployment to show **Active**, then open `https://<new address>/health`. It should say `ok`. The dashboard will offer no sign-in yet, because the database is empty.
 
@@ -158,7 +164,7 @@ This replaces the new, empty database with the backup's contents. It runs from y
 
    ```powershell
    cd $HOME\mbt-global-commerce
-   git checkout <the same commit deployed in Step 3>
+   git checkout <the commit on the backup's Version line, or the one deployed in Step 3>
    npm ci
    $env:DATABASE_URL = "<paste DATABASE_PUBLIC_URL>"
    $env:BACKUP_PASSPHRASE = Read-Host "Backup passphrase" -MaskInput

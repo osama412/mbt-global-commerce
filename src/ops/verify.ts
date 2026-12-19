@@ -45,6 +45,13 @@ export async function verifyBackup(file: Buffer, passphrase: string, migrationsD
   const unknown = body.migrations.filter((v) => !known.some((m) => m.version === v));
   if (unknown.length) return fail("Schema", `The backup was made by a newer version (migrations ${unknown.join(", ")}). Update this copy of the code, then try again.`);
   checks.push({ name: "Schema", ok: true, detail: `Migrations ${body.migrations.join(", ")}.` });
+  // Informational: which code to deploy for a restore. Never a failure, since older backups did not record it.
+  checks.push({
+    name: "Version", ok: true,
+    detail: body.app?.commit
+      ? `Made by code commit ${body.app.commit} (schema ${body.app.schema}). To get that exact code: git checkout ${body.app.commit}`
+      : `The code commit was not recorded${body.app ? "" : " (backup made before versions were recorded)"}. Use the last commit whose db/migrations folder ends at ${body.migrations.at(-1) ?? "none"}.`,
+  });
 
   const db = await pgliteDb(); // in memory only
   try {

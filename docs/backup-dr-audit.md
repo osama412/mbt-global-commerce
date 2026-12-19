@@ -42,7 +42,7 @@ Full suite (`npm run check`): see the pull request.
 | F4 | A scheduled job interrupted by a restart stays "running" and is not retried that day | A missed nightly backup or daily summary after an unlucky deploy | Mark stale "running" rows as failed after a timeout and allow a retry |
 | F5 | The daily summary job is recorded as "succeeded" even when its email fails (detail "Email failed.") | Failures are easy to miss on the Activity page | Record the job as failed when the email fails, as the backup job already does |
 | F6 | Backups exist only as email attachments | Losing the mailbox loses the history; attachments over 40 MB will be refused by Resend as data grows | Save copies to a second place monthly; later, optional object storage with a size alert |
-| F7 | A restore requires exactly the same migrations as the backup | An old backup needs the matching code version first | Documented in the guide; later, let restore migrate forward automatically |
+| F7 | (Improved in a follow-up PR: every backup now records its code commit and schema.) A restore requires exactly the same migrations as the backup | An old backup needs the matching code version first | Documented in the guide; later, let restore migrate forward automatically |
 | F8 | scrypt cost N = 2^15 | Adequate with a long passphrase; a higher cost slows guessing further | Raise to 2^17 in a new file format version, keeping old files readable |
 
 No backed-up table was missing, no restore left partial data, and no tampered file was accepted.

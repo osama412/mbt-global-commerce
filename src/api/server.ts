@@ -12,7 +12,7 @@ import { createApp, loadDashboardHtml, loadStaticFiles, logSetupCode } from "./a
 import { AI_AGENT, DEFAULT_LIMITS } from "../ai/context.js";
 import { standardJobs } from "../ops/jobs.js";
 import { Scheduler } from "../ops/scheduler.js";
-import { createBackup } from "../ops/backup.js";
+import { codeCommit, createBackup } from "../ops/backup.js";
 
 try { process.loadEnvFile(); } catch { /* .env is optional */ }
 const env = process.env;
@@ -68,6 +68,8 @@ const clientIp = (c: Context): string => {
 };
 
 const backupPassphrase = env.BACKUP_PASSPHRASE || "";
+// Recorded in every backup (with the schema version), so a restore can use exactly the matching code.
+const code = { commit: codeCommit(env) };
 // Daily operations run inside this process (Railway keeps it running). SCHEDULER_ENABLED=false turns them off.
 const ai = { llm: rt.llm, store: rt.repos.commerce, approvals: rt.approvals, agent: AI_AGENT, limits: DEFAULT_LIMITS };
 const scheduler = new Scheduler({
@@ -78,7 +80,7 @@ const scheduler = new Scheduler({
       name: "backup", label: "Encrypted database backup by email", schedule: { dailyAtUtc: "03:00" }, usesAi: false,
       enabled: () => rt.mailer.kind === "resend",
       run: async () => {
-        const file = await createBackup(db, backupPassphrase);
+        const file = await createBackup(db, backupPassphrase, new Date(), code);
         const sent = await rt.notifier.backupReady(file);
         if (sent.status === "failed") throw new Error(`Backup made but not emailed: ${sent.reason}`);
         return `${file.filename}, ${Math.ceil(file.bytes.length / 1024)} KB, emailed.`;
@@ -107,13 +109,13 @@ const app = createApp({
   healthCheck: async () => { await db.query("SELECT 1"); return true; },
   emergencyStop: rt.emergencyStop,
   scheduler,
-  backup: backupPassphrase ? { create: () => createBackup(db, backupPassphrase), emailed: rt.mailer.kind === "resend" } : undefined,
+  backup: backupPassphrase ? { create: () => createBackup(db, backupPassphrase, new Date(), code), emailed: rt.mailer.kind === "resend" } : undefined,
 });
 
 const port = Number(env.PORT ?? 8787);
 const hostname = env.HOST ?? (production ? "0.0.0.0" : "127.0.0.1");
 serve({ fetch: app.fetch, port, hostname }, () => {
-  console.log(`MBT owner dashboard listening on ${hostname}:${port} (database: ${db.kind}, AI: ${rt.llm.model}, email: ${rt.mailer.kind}, Shopify: ${shopify.authMode})`);
+  console.log(`MBT owner dashboard listening on ${hostname}:${port} (database: ${db.kind}, AI: ${rt.llm.model}, email: ${rt.mailer.kind}, Shopify: ${shopify.authMode}, code: ${code.commit?.slice(0, 12) ?? "commit unknown"})`);
 });
 // Email diagnosis in the deploy log: the key's shape (never the key) and whether Resend accepts it. Sends no email.
 void emailStartupReport(rt.mailer).then((lines) => lines.forEach((l) => console.log(l))).catch(() => undefined);

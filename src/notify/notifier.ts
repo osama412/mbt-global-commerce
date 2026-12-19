@@ -247,10 +247,11 @@ export class Notifier {
   }
 
   /** Nightly encrypted backup. The passphrase is never in the email; without it the file is unreadable. */
-  async backupReady(file: { filename: string; bytes: Buffer; rows: Record<string, number> }): Promise<SendResult> {
+  async backupReady(file: { filename: string; bytes: Buffer; rows: Record<string, number>; app?: { commit: string | null; schema: string } }): Promise<SendResult> {
     const total = Object.values(file.rows).reduce((a, b) => a + b, 0);
     const body = layout("Your nightly database backup", [
       `Attached: ${file.filename} (${Math.ceil(file.bytes.length / 1024)} KB, ${total} records).`,
+      ...(file.app ? [`Made by code version ${file.app.commit ?? "unknown"} with database schema ${file.app.schema}. A restore uses this exact code version (see docs/disaster-recovery.md).`] : []),
       "It is encrypted with your BACKUP_PASSPHRASE, which is not in this email. Keep this email; a restore needs the file and the passphrase.",
     ]);
     const to = await this.ownerAddresses();

@@ -50,6 +50,8 @@ async function business(db: Db) {
   await db.query("INSERT INTO marketplace_accounts (channel, seller_id, credentials_ref) VALUES ('amazon', 'A1DRILL', 'railway:AMAZON_SP_API')");
   const job = await f.repos.ops.claimJob("daily-summary", "daily:2026-12-19", T0.toISOString());
   await f.repos.ops.finishJob(job!, "succeeded", "Email sent.", new Date(T0.getTime() + 2000).toISOString());
+  // Send the batched approval email now, while the database is open, instead of from a timer after the test closes it.
+  await f.notifier.flushApprovals();
   now = new Date(T0.getTime() + 60_000);
   return { f, secret, recoveryCodes: recovery.codes as string[] };
 }
@@ -283,7 +285,7 @@ describe("7. checking a real backup on the owner's own computer", () => {
     const before = await snapshot(source);
     const v = await verifyBackup(file.bytes, PASS);
     expect(v.ok).toBe(true);
-    expect(v.checks.map((c) => `${c.name}:${c.ok}`)).toEqual(["Decrypt:true", "Schema:true", "Restore:true", "Row counts:true", "Audit log:true", "Owner account:true", "Freshness:true"]);
+    expect(v.checks.map((c) => `${c.name}:${c.ok}`)).toEqual(["Decrypt:true", "Schema:true", "Version:true", "Restore:true", "Row counts:true", "Audit log:true", "Owner account:true", "Freshness:true"]);
     expect(v.rows).toEqual(file.rows);
     expect(v.checks.find((c) => c.name === "Owner account")!.detail).toBe("o•••@m•••.test: active, password set, two-step verification on");
     expect(JSON.stringify(v)).not.toContain(EMAILS.owner);
