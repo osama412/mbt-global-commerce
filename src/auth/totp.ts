@@ -61,6 +61,17 @@ export function verifyTotp(secret: Buffer, code: string, at: Date, afterStep: nu
   return matched;
 }
 
+/**
+ * Like verifyTotp, but tells a reused code (valid for this secret, but at or before the last accepted
+ * step) apart from a wrong one. Only call it after the password has been checked.
+ */
+export function checkTotpCode(secret: Buffer, code: string, at: Date, afterStep: number | null): { status: "ok"; step: number } | { status: "reused" | "invalid" } {
+  const step = verifyTotp(secret, code, at, afterStep);
+  if (step != null) return { status: "ok", step };
+  if (afterStep != null && verifyTotp(secret, code, at, null) != null) return { status: "reused" };
+  return { status: "invalid" };
+}
+
 export function newTotpSecret(): Buffer {
   return randomBytes(20);
 }

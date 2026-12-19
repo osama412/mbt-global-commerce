@@ -216,9 +216,10 @@ export function createApp(deps: AppDeps) {
     if (!byEmail.allowed) return tooMany(c, byEmail);
     const r = await deps.auth.login({ email: body.email, password: body.password, totp: body.totp, ip, userAgent: c.req.header("user-agent") ?? null });
     if (!r.ok) {
-      return r.reason === "mfa_required"
-        ? c.json({ error: "mfa_required", message: "Enter the 6-digit code from your authenticator app." }, 401)
-        : c.json({ error: "invalid_credentials", message: "Email or password is incorrect, or the account is temporarily locked." }, 401);
+      if (r.reason === "mfa_required") return c.json({ error: "mfa_required", message: "Enter the 6-digit code from your authenticator app." }, 401);
+      if (r.reason === "code_reused") return c.json({ error: "code_reused", message: "That code was already used. Wait for the next code to appear (up to 30 seconds), then enter it." }, 401);
+      if (r.reason === "invalid_code") return c.json({ error: "invalid_code", message: "That 6-digit code is not valid. Use the newest code from your MBT authenticator entry." }, 401);
+      return c.json({ error: "invalid_credentials", message: "Email or password is incorrect, or the account is temporarily locked." }, 401);
     }
     setSessionCookie(c, r.sessionToken);
     return c.json({ user: r.user, mfaEnrolmentRequired: deps.auth.mfaEnrolmentRequired((await deps.repos.users.findById(r.user.id))!) });
