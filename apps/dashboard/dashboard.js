@@ -591,6 +591,7 @@
       return start();
     }
     if (data.error === "mfa_required") { $("#totpRow").hidden = false; $("#totp").focus(); return loginError(data.message); }
+    if (data.error === "code_reused" || data.error === "invalid_code") { $("#totpRow").hidden = false; $("#totp").value = ""; $("#totp").focus(); return loginError(data.message); }
     if (res.status === 429) return loginError(`Too many attempts. Try again in ${Math.ceil((data.retryAfterSeconds ?? 60) / 60)} minute(s).`);
     loginError(data.message || "Sign-in failed.");
   });
@@ -716,7 +717,7 @@
         const totp = $("#resetTotp")?.value.trim();
         await post("/api/auth/password-reset/confirm", { token: resetToken, newPassword: $("#resetPassword").value, ...(totp ? { totp } : {}) });
         resetToken = null;
-        showAlt(`<p class="login__lead">Password changed.</p><p class="login__fine">All other sessions were signed out. Sign in with your new password.</p>${back}`);
+        showAlt(`<p class="login__lead">Password changed.</p><p class="login__fine">All other sessions were signed out. Sign in with your new password. If you are asked for a code, wait for a new one: the code you just used works only once.</p>${back}`);
         return;
       }
     } catch (err) { altError(err.message); }

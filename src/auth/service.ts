@@ -4,7 +4,7 @@ import { ROLES, type Principal, type Role } from "../core/rbac.js";
 import type { ApiTokenRepository, OneTimeTokenRepository, SessionRecord, SessionRepository, UserRecord, UserRepository } from "../db/repositories.js";
 import { DEFAULT_SCRYPT, generatePassword, hashPassword, needsRehash, passwordProblems, verifyPassword } from "./passwords.js";
 import { open, seal } from "./secretbox.js";
-import { base32Encode, newTotpSecret, otpauthUri, verifyTotp } from "./totp.js";
+import { base32Encode, newTotpSecret, otpauthUri, verifyTotp, checkTotpCode } from "./totp.js";
 
 export const sha256Hex = (s: string) => createHash("sha256").update(s).digest("hex");
 /** 256-bit random opaque token (session ids, API tokens). */
@@ -73,7 +73,7 @@ export class AuthError extends Error {
 
 export type LoginResult =
   | { ok: true; sessionToken: string; session: SessionRecord; user: PublicUser }
-  | { ok: false; reason: "invalid_credentials" | "mfa_required" };
+  | { ok: false; reason: "invalid_credentials" | "mfa_required" | "invalid_code" | "code_reused" };
 
 export interface PublicUser {
   id: string;
@@ -169,10 +169,19 @@ export class AuthService {
       return { ok: false, reason: "invalid_credentials" };
     }
     if (user.mfaEnabled) {
+      // The password is already proven here (the code prompt itself says so), so naming the code
+      // problem reveals nothing new. A reused code is not a guess: it is refused but not counted.
       if (!input.totp) return { ok: false, reason: "mfa_required" };
-      if (!(await this.checkTotp(user, input.totp))) {
+      const code = await this.checkTotpDetailed(user, input.totp);
+      if (code === "reused") {
+        await audit.record(user.id, "auth.login_failed", user.id, { reason: "totp_reused", ip: input.ip ?? null });
+        return { ok: false, reason: "code_reused" };
+      }
+      if (code === "invalid") {
         await this.failed(user, "bad_totp", input.ip);
-        return { ok: false, reason: "invalid_credentials" };
+        const after = await users.findById(user.id);
+        const locked = !!after?.lockedUntil && Date.parse(after.lockedUntil) > this.now().getTime();
+        return { ok: false, reason: locked ? "invalid_credentials" : "invalid_code" };
       }
     }
 
@@ -197,12 +206,16 @@ export class AuthService {
   }
 
   private async checkTotp(user: UserRecord, code: string): Promise<boolean> {
-    if (!user.mfaSecretEnc || !this.deps.mfaKey) return false;
+    return (await this.checkTotpDetailed(user, code)) === "ok";
+  }
+
+  private async checkTotpDetailed(user: UserRecord, code: string): Promise<"ok" | "reused" | "invalid"> {
+    if (!user.mfaSecretEnc || !this.deps.mfaKey) return "invalid";
     const secret = open(this.deps.mfaKey, user.mfaSecretEnc, `mfa:${user.id}`);
-    const step = verifyTotp(secret, code.trim(), this.now(), user.mfaLastStep);
-    if (step == null) return false;
-    await this.deps.users.update(user.id, { mfaLastStep: step });
-    return true;
+    const r = checkTotpCode(secret, code.trim(), this.now(), user.mfaLastStep);
+    if (r.status !== "ok") return r.status;
+    await this.deps.users.update(user.id, { mfaLastStep: r.step });
+    return "ok";
   }
 
   /** Resolve a session cookie. Returns null if missing, revoked, idle too long, past its absolute lifetime, or the user is inactive. */
