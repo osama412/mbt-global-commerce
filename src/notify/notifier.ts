@@ -62,6 +62,8 @@ export interface DailySummary {
   aiSpentMicroUsd: number;
   aiMonthMicroUsd: number;
   aiMonthLimitMicroUsd: number;
+  /** Dates of earlier summaries that were not delivered since the last one that was. */
+  undelivered?: string[];
 }
 
 export class Notifier {
@@ -262,6 +264,7 @@ export class Notifier {
     const low = d.lowStock.slice(0, 10).map((s) => `• ${s.title ?? s.sku}: ${s.available} available`);
     const link = this.link("#overview");
     return this.toOwners("daily_summary", `Daily summary for ${d.date}`, layout(`Daily summary for ${d.date}`, [
+      ...(d.undelivered?.length ? [`Not delivered earlier: the summary for ${d.undelivered.join(", ")}. The reason is on the Activity page.`] : []),
       `Orders: ${d.orders}. Revenue: ${formatCents(d.revenueCents)}.`,
       `Approvals waiting for you: ${d.pendingApprovals}.`,
       low.length ? `Low stock (${d.lowStock.length}):` : "No low-stock alerts.",

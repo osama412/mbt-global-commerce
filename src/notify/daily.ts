@@ -29,5 +29,17 @@ export async function buildDailySummary(repos: Repositories, approvals: Approval
     aiSpentMicroUsd: ai.costMicroUsd,
     aiMonthMicroUsd: budget?.month.spentMicroUsd ?? 0,
     aiMonthLimitMicroUsd: budget?.month.limitMicroUsd ?? 0,
+    undelivered: await undeliveredSummaries(repos),
   };
+}
+
+/** Days whose scheduled summary failed, since the last one that was delivered (newest runs first, at most 14). */
+export async function undeliveredSummaries(repos: Repositories): Promise<string[]> {
+  const runs = (await repos.ops.recentJobs(200)).filter((r) => r.job === "daily-summary");
+  const out: string[] = [];
+  for (const r of runs) {
+    if (r.status === "succeeded") break;
+    if (r.status === "failed" && r.slot.startsWith("daily:")) out.push(r.slot.slice(6));
+  }
+  return out.slice(0, 14).reverse();
 }

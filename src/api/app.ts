@@ -616,6 +616,8 @@ export function createApp(deps: AppDeps) {
     if (!deps.notifier) return c.json({ error: "not_configured" }, 409);
     const summary = await buildDailySummary(deps.repos, deps.approvals, deps.llm, deps.now?.() ?? new Date());
     const r = await deps.notifier.dailySummary(summary);
+    // Only an email Resend accepted is a success; a failure is reported as one (502), never as "sent".
+    if (r.status === "failed") return c.json({ error: "email_failed", result: r.status, message: `Summary not delivered: ${r.reason}` }, 502);
     return c.json({ result: r.status });
   });
 

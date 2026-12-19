@@ -9,7 +9,8 @@ import { syncOrders } from "../marketplaces/order-sync.js";
 import { buildDailySummary } from "../notify/daily.js";
 import type { Notifier } from "../notify/notifier.js";
 import { formatCents } from "../core/money.js";
-import type { JobSpec } from "./scheduler.js";
+import type { SendResult } from "../notify/email.js";
+import { JobSkipped, type JobSpec } from "./scheduler.js";
 
 export interface JobDeps {
   repos: Repositories;
@@ -55,10 +56,20 @@ export function standardJobs(d: JobDeps): JobSpec[] {
     {
       name: "daily-summary", label: "Daily summary email", schedule: { dailyAtUtc: "07:00" }, usesAi: false,
       run: async () => {
-        const r = await d.notifier.dailySummary(await buildDailySummary(d.repos, d.approvals, d.ai.llm, now()));
-        return `Email ${r.status}.`;
+        const summary = await buildDailySummary(d.repos, d.approvals, d.ai.llm, now());
+        return dailySummaryOutcome(summary.date, await d.notifier.dailySummary(summary));
       },
     },
     ...(d.extra ?? []),
   ];
+}
+
+/**
+ * What the daily summary job records. Only an email Resend accepted counts as success: a failed email fails the
+ * job (with Resend's reason, after the mailer's own retries), and no email configured records it as skipped.
+ */
+export function dailySummaryOutcome(date: string, r: SendResult): string {
+  if (r.status === "sent") return `Summary for ${date} accepted by Resend${r.attempts && r.attempts > 1 ? ` after ${r.attempts} attempts` : ""} (id ${r.id}).`;
+  if (r.status === "failed") throw new Error(`Summary for ${date} not delivered${r.attempts && r.attempts > 1 ? ` after ${r.attempts} attempts` : ""}: ${r.reason}`);
+  throw new JobSkipped(`Summary for ${date} not sent: email is not configured (RESEND_API_KEY).`);
 }
