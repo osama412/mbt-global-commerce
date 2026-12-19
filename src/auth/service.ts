@@ -6,7 +6,7 @@ import type {
 } from "../db/repositories.js";
 import { DEFAULT_SCRYPT, generatePassword, hashPassword, needsRehash, passwordProblems, verifyPassword } from "./passwords.js";
 import { open, seal } from "./secretbox.js";
-import type { SignInRefusal } from "./diagnostics.js";
+import { maskEmail, type SignInRefusal } from "./diagnostics.js";
 import { base32Encode, newTotpSecret, otpauthUri, verifyTotp, checkTotpCode } from "./totp.js";
 
 export const sha256Hex = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -119,8 +119,32 @@ export function setupTokenProblem(token: string): string | null {
   return null;
 }
 
+export const MFA_KEY_MISMATCH_MESSAGE =
+  "Two-step verification cannot be checked: the server's MFA encryption key is not the one this authenticator was set up with. " +
+  "Nothing was changed and this was not counted as a failed attempt. The owner must restore the original MFA_ENCRYPTION_KEY in Railway.";
+
+export interface MfaKeyStatus {
+  keySet: boolean;
+  /** Accounts with two-step verification turned on. */
+  accounts: number;
+  /** Accounts whose stored secret this key cannot open: role and masked email only. */
+  mismatched: { role: Role; email: string }[];
+}
+const describeAccount = (u: UserRecord) => ({ role: u.role, email: u.email ? maskEmail(u.email) : "(no email)" });
+
+/** Start-up log lines for `mfaKeyStatus()`. No key, secret or full email address. */
+export function mfaKeyReport(s: MfaKeyStatus): string[] {
+  if (!s.accounts) return ["MFA key check: no account has two-step verification turned on yet."];
+  if (!s.mismatched.length) return [`MFA key check: MFA_ENCRYPTION_KEY opens the two-step secrets of all ${s.accounts} account(s).`];
+  const who = s.mismatched.map((m) => `${m.role} ${m.email}`).join(", ");
+  return [
+    `WARNING MFA key check: MFA_ENCRYPTION_KEY ${s.keySet ? "does not match" : "is not set, so it cannot open"} the stored two-step secrets of ${s.mismatched.length} of ${s.accounts} account(s): ${who}.`,
+    "Those accounts cannot sign in with their authenticator until the original key is restored in Railway. No data was changed.",
+  ];
+}
+
 export class AuthError extends Error {
-  constructor(public readonly code: string, message: string, public readonly status: 400 | 401 | 403 | 404 | 409 = 400) {
+  constructor(public readonly code: string, message: string, public readonly status: 400 | 401 | 403 | 404 | 409 | 503 = 400) {
     super(message);
     this.name = "AuthError";
   }
@@ -331,6 +355,9 @@ export class AuthService {
   /** Use up one recovery code. Returns how many remain, or null if the code is not live for this user. */
   private async useRecoveryCode(user: UserRecord, code: string, ip: string | null): Promise<number | null> {
     if (!this.deps.recoveryCodes || !this.deps.mfaKey || !user.mfaEnabled || !looksLikeRecoveryCode(code)) return null;
+    // Recovery-code hashes are keyed from MFA_ENCRYPTION_KEY too: with the wrong key every code would look
+    // wrong and lock the account. Detect that first and refuse clearly instead.
+    await this.assertMfaKeyOpens(user);
     if (!(await this.deps.recoveryCodes.consume(user.id, this.recoveryHash(user.id, code), this.nowIso()))) return null;
     const { remaining } = await this.deps.recoveryCodes.status(user.id);
     await this.deps.audit.record(user.id, "auth.recovery_code_used", user.id, { remaining, ip });
@@ -338,9 +365,27 @@ export class AuthService {
     return remaining;
   }
 
+  /**
+   * The user's stored secret, opened with this server's MFA_ENCRYPTION_KEY. If the key cannot open it, that is a
+   * configuration problem, not a wrong code: refuse clearly (503), never count it as a failed attempt, and never
+   * reveal the key or the secret. Recorded in the audit log.
+   */
+  private async openMfaSecret(user: UserRecord): Promise<Buffer> {
+    try {
+      return open(this.deps.mfaKey!, user.mfaSecretEnc!, `mfa:${user.id}`);
+    } catch {
+      await this.deps.audit.record(user.id, "auth.mfa_key_mismatch", user.id, {});
+      throw new AuthError("mfa_unavailable", MFA_KEY_MISMATCH_MESSAGE, 503);
+    }
+  }
+
+  private async assertMfaKeyOpens(user: UserRecord): Promise<void> {
+    if (user.mfaSecretEnc && this.deps.mfaKey) await this.openMfaSecret(user);
+  }
+
   private async checkTotpDetailed(user: UserRecord, code: string): Promise<"ok" | "reused" | "invalid"> {
     if (!user.mfaSecretEnc || !this.deps.mfaKey) return "invalid";
-    const secret = open(this.deps.mfaKey, user.mfaSecretEnc, `mfa:${user.id}`);
+    const secret = await this.openMfaSecret(user);
     const r = checkTotpCode(secret, code.trim(), this.now(), user.mfaLastStep);
     if (r.status !== "ok") return r.status;
     await this.deps.users.update(user.id, { mfaLastStep: r.step });
@@ -378,6 +423,20 @@ export class AuthService {
   /** Two-step verification needs MFA_ENCRYPTION_KEY to store secrets encrypted. */
   get mfaAvailable(): boolean {
     return this.deps.mfaKey !== null;
+  }
+
+  /**
+   * Read-only start-up check: can this server's MFA_ENCRYPTION_KEY open every stored two-step secret?
+   * Reports roles and masked emails only, never a key, secret or full address. Changes nothing.
+   */
+  async mfaKeyStatus(): Promise<MfaKeyStatus> {
+    const key = this.deps.mfaKey;
+    const withMfa = (await this.deps.users.list()).filter((u) => u.mfaEnabled && u.mfaSecretEnc);
+    if (!key) return { keySet: false, accounts: withMfa.length, mismatched: withMfa.map(describeAccount) };
+    const mismatched = withMfa.filter((u) => {
+      try { open(key, u.mfaSecretEnc!, `mfa:${u.id}`); return false; } catch { return true; }
+    }).map(describeAccount);
+    return { keySet: true, accounts: withMfa.length, mismatched };
   }
 
   /**

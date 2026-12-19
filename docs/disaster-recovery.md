@@ -187,7 +187,7 @@ Note: Railway's public database address does not use an encrypted connection wit
 
 ## 4. If the MFA encryption key is lost
 
-The restored database still has your account, but your authenticator secret is encrypted with the old key. With a different key the server cannot read it, and sign-in is refused. Today that refusal shows as a server error rather than a clear message.
+The restored database still has your account, but your authenticator secret is encrypted with the old key. With a different key the server cannot read it, and sign-in is refused. Sign-in then says clearly that the key does not match; it is not counted as a failure, and the deploy log and an owner email say the same.
 
 There is no self-service way out of this today. Recovery codes are not in backups, and a password reset also asks for the authenticator code. A developer would have to clear two-step verification for the owner directly in the database, and you would set up the authenticator again. A safer, audited "break-glass" command for this is listed in the improvements in `docs/backup-dr-audit.md`.
 

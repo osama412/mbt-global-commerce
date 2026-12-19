@@ -50,6 +50,8 @@ async function business(db: Db) {
   await db.query("INSERT INTO marketplace_accounts (channel, seller_id, credentials_ref) VALUES ('amazon', 'A1DRILL', 'railway:AMAZON_SP_API')");
   const job = await f.repos.ops.claimJob("daily-summary", "daily:2026-12-19", T0.toISOString());
   await f.repos.ops.finishJob(job!, "succeeded", "Email sent.", new Date(T0.getTime() + 2000).toISOString());
+  // Send the batched approval email now, while the database is open, instead of from a timer after the test closes it.
+  await f.notifier.flushApprovals();
   now = new Date(T0.getTime() + 60_000);
   return { f, secret, recoveryCodes: recovery.codes as string[] };
 }
@@ -142,11 +144,9 @@ describe("1-2. backup and full restore into a separate database", () => {
     const now = new Date(T0.getTime() + 3600_000);
     const otherKey = await makeAppOn(target, () => now, Buffer.alloc(32, 9));
     const r = await otherKey.raw("POST", "/api/auth/login", { body: { email: EMAILS.owner, password: PASSWORD, totp: totp(base32Decode(secret), now) } });
-    // The stored secret cannot be decrypted with another key, so sign-in is refused.
-    // Audit finding: today that refusal is an unhandled decryption error (500), not a clear 401.
-    // This test documents the current behaviour; a follow-up fix should turn it into a clear refusal.
-    expect(r.status).not.toBe(200);
-    expect(r.status).toBe(500);
+    // The stored secret cannot be decrypted with another key, so sign-in is refused clearly (F1), not with a 500.
+    expect(r.status).toBe(503);
+    expect((await r.json()).error).toBe("mfa_unavailable");
     expect(r.headers.get("set-cookie") ?? "").not.toMatch(/mbt_session=[^;]{20,}/);
     await source.close(); await target.close();
   });
