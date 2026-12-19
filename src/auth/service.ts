@@ -502,16 +502,23 @@ export class AuthService {
   /**
    * Create a new set of single-use recovery codes. They are returned once, here, and only their
    * keyed hashes are stored. Any previous set stops working at the same moment.
+   *
+   * `replaces` is the `createdAt` of the set the person was looking at (null for none). If another tap,
+   * tab or device changed the set in the meantime, nothing is changed and the request is refused (409),
+   * so overlapping requests never hand out codes that were already replaced.
    */
-  async generateRecoveryCodes(ctx: SessionContext): Promise<{ codes: string[]; createdAt: string; previousRevoked: number }> {
+  async generateRecoveryCodes(ctx: SessionContext, replaces: string | null): Promise<{ codes: string[]; createdAt: string; previousRevoked: number }> {
     const repo = this.requireRecoveryCodes();
     const user = (await this.deps.users.findById(ctx.user.id))!;
     if (!user.mfaEnabled) throw new AuthError("mfa_not_enabled", "Turn on two-step verification first.", 409);
     const codes = new Set<string>();
     while (codes.size < RECOVERY_CODE_COUNT) codes.add(newRecoveryCode());
     const list = [...codes];
-    const createdAt = this.nowIso();
-    const previousRevoked = await repo.replaceForUser(user.id, list.map((c) => this.recoveryHash(user.id, c)), createdAt);
+    const r = await repo.replaceForUser(user.id, list.map((c) => this.recoveryHash(user.id, c)), this.nowIso(), replaces);
+    if (!r.ok) {
+      throw new AuthError("recovery_codes_changed", "Your recovery codes were just changed on another device, tab or tap, so no new codes were created here. The page now shows the current set.", 409);
+    }
+    const { createdAt, previousRevoked } = r;
     await this.deps.audit.record(user.id, "auth.recovery_codes_generated", user.id, { count: list.length, previousRevoked });
     this.notify((n) => n.securityChange(user, { kind: "recovery_codes_generated", count: list.length, previousRevoked }));
     return { codes: list, createdAt, previousRevoked };

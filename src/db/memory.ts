@@ -11,7 +11,7 @@ import {
   type CommerceRepository, type NewUser, type ProductFilter, type RateLimitRepository, type Repositories,
   type SessionRecord, type SessionRepository, type UserPatch, type UserRecord, type UserRepository,
   type AiRunRecord, type AiUsageRepository, type AiUsageTotals, type OneTimePurpose, type OneTimeTokenRecord,
-  type OneTimeTokenRepository, type WebhookRepository, type RecoveryCodeRepository, type RecoveryCodeStatus,
+  type OneTimeTokenRepository, type WebhookRepository, type RecoveryCodeRepository, type RecoveryCodeStatus, type ReplaceRecoveryCodesResult, laterOf, sameInstant,
   type EmergencyStopState, type JobRunRecord, type JobStatus, type OpsRepository,
 } from "./repositories.js";
 
@@ -243,20 +243,24 @@ export class MemoryRecoveryCodes implements RecoveryCodeRepository {
   private items: MemoryRecoveryCode[] = [];
   private seq = 0;
   private readonly lock = new Mutex();
-  async replaceForUser(userId: string, codeHashes: string[], at: string) {
+  async replaceForUser(userId: string, codeHashes: string[], at: string, expectedCurrent: string | null): Promise<ReplaceRecoveryCodesResult> {
     return this.lock.run(async () => {
-      const seen = new Set(this.items.filter((c) => c.userId === userId).map((c) => c.codeHash));
+      const current = (await this.status(userId)).createdAt;
+      if (!sameInstant(current, expectedCurrent)) return { ok: false, current };
+      const mine = this.items.filter((c) => c.userId === userId);
+      const seen = new Set(mine.map((c) => c.codeHash));
       if (new Set(codeHashes).size !== codeHashes.length || codeHashes.some((h) => seen.has(h))) throw new Error("duplicate key: recovery code");
-      const n = await this.revokeLive(userId, at);
-      for (const codeHash of codeHashes) this.items.push({ id: ++this.seq, userId, codeHash, createdAt: at, usedAt: null, revokedAt: null });
-      return n;
+      const createdAt = mine.reduce((t, c) => laterOf(t, c.createdAt), at);
+      const previousRevoked = await this.revokeLive(userId, createdAt);
+      for (const codeHash of codeHashes) this.items.push({ id: ++this.seq, userId, codeHash, createdAt, usedAt: null, revokedAt: null });
+      return { ok: true, previousRevoked, createdAt };
     });
   }
   async consume(userId: string, codeHash: string, at: string) {
     return this.lock.run(async () => {
       const c = this.items.find((x) => x.userId === userId && x.codeHash === codeHash && !x.usedAt && !x.revokedAt);
       if (!c) return false;
-      c.usedAt = at;
+      c.usedAt = laterOf(at, c.createdAt);
       return true;
     });
   }
@@ -270,7 +274,7 @@ export class MemoryRecoveryCodes implements RecoveryCodeRepository {
   async revokeAllForUser(userId: string, at: string) { return this.lock.run(() => this.revokeLive(userId, at)); }
   private async revokeLive(userId: string, at: string) {
     let n = 0;
-    for (const c of this.items) if (c.userId === userId && !c.revokedAt) { c.revokedAt = at; if (!c.usedAt) n++; }
+    for (const c of this.items) if (c.userId === userId && !c.revokedAt) { c.revokedAt = laterOf(at, c.createdAt); if (!c.usedAt) n++; }
     return n;
   }
 }

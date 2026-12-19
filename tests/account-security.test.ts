@@ -46,6 +46,12 @@ async function ownerWithTwoStep(opts: FixtureOptions = {}) {
   };
 }
 
+/** Create a new set the way the dashboard does: read the current set, then say which one it replaces. */
+async function newCodes(o: Awaited<ReturnType<typeof ownerWithTwoStep>>): Promise<Body> {
+  const s = await o.req("GET", "/api/me/recovery-codes");
+  return o.req("POST", "/api/me/recovery-codes", { replaces: s.createdAt ?? null });
+}
+
 /** The test steps through time; a fresh identity check keeps step-up routes open. */
 async function stepUp(o: Awaited<ReturnType<typeof ownerWithTwoStep>>, second?: string) {
   const r = await o.req("POST", "/api/auth/reauth", { password: PASSWORD, totp: second ?? o.code() });
@@ -75,7 +81,7 @@ describe("recovery codes", () => {
   it("are generated as a set of 10, shown once, need a recent identity check and two-step verification", async () => {
     const o = await ownerWithTwoStep();
     expect(await o.req("GET", "/api/me/recovery-codes")).toMatchObject({ status: 200, available: true, remaining: 0, total: 0, createdAt: null });
-    const r = await o.req("POST", "/api/me/recovery-codes");
+    const r = await newCodes(o);
     expect(r.status).toBe(201);
     expect(r.codes).toHaveLength(RECOVERY_CODE_COUNT);
     expect(new Set(r.codes).size).toBe(RECOVERY_CODE_COUNT);
@@ -85,17 +91,17 @@ describe("recovery codes", () => {
     expect(JSON.stringify(status)).not.toContain(r.codes[0]); // never shown again
 
     o.at(11 * 60); // past the 10-minute identity-check window
-    expect(await o.req("POST", "/api/me/recovery-codes")).toMatchObject({ status: 401, error: "reauth_required" });
+    expect(await newCodes(o)).toMatchObject({ status: 401, error: "reauth_required" });
 
     // An analyst without two-step verification cannot create codes.
-    const a = await o.f.call("POST", "/api/me/recovery-codes", "analyst");
+    const a = await o.f.call("POST", "/api/me/recovery-codes", "analyst", { replaces: null });
     expect(a.status).toBe(409);
     expect((await a.json()).error).toBe("mfa_not_enabled");
   });
 
   it("each code signs in once, in place of the 6-digit code; the remaining count is reported and emailed", async () => {
     const o = await ownerWithTwoStep();
-    const { codes } = await o.req("POST", "/api/me/recovery-codes");
+    const { codes } = await newCodes(o);
     o.at(60);
     const typed = (codes[0] as string).toLowerCase().replaceAll("-", " "); // written down loosely
     const ok = await o.signIn({ recoveryCode: typed }, IPHONE);
@@ -119,7 +125,7 @@ describe("recovery codes", () => {
 
   it("a wrong recovery code counts toward the lock, and the lock stays undisclosed", async () => {
     const o = await ownerWithTwoStep();
-    const { codes } = await o.req("POST", "/api/me/recovery-codes");
+    const { codes } = await newCodes(o);
     o.at(60);
     for (let i = 0; i < 4; i++) expect((await o.signIn({ recoveryCode: "AAAA-BBBB-CCCC-DDDD" })).body.error).toBe("invalid_recovery_code");
     expect((await o.signIn({ recoveryCode: "AAAA-BBBB-CCCC-DDDD" })).body.error).toBe("invalid_credentials"); // fifth failure locks
@@ -132,7 +138,7 @@ describe("recovery codes", () => {
 
   it("are not accepted for an account without two-step verification, or in place of the password", async () => {
     const o = await ownerWithTwoStep();
-    const { codes } = await o.req("POST", "/api/me/recovery-codes");
+    const { codes } = await newCodes(o);
     expect((await o.signIn({ password: "not the password", recoveryCode: codes[0] })).body.error).toBe("invalid_credentials");
     // Only the owner has codes: the manager's account never accepts them.
     const m = await o.f.raw("POST", "/api/auth/login", { body: { email: EMAILS.manager, password: PASSWORD, recoveryCode: codes[1] } });
@@ -142,11 +148,11 @@ describe("recovery codes", () => {
 
   it("regenerating replaces the whole set: every old code stops working at once", async () => {
     const o = await ownerWithTwoStep();
-    const first = await o.req("POST", "/api/me/recovery-codes");
+    const first = await newCodes(o);
     o.at(30);
     expect((await o.signIn({ recoveryCode: first.codes[0] })).status).toBe(200);
     o.at(60); await stepUp(o);
-    const second = await o.req("POST", "/api/me/recovery-codes");
+    const second = await newCodes(o);
     expect(second).toMatchObject({ status: 201, previousRevoked: 9 });
     expect(second.codes.some((c: string) => first.codes.includes(c))).toBe(false);
     for (const old of first.codes.slice(1, 4)) expect((await o.signIn({ recoveryCode: old })).body.error).toBe("invalid_recovery_code");
@@ -160,7 +166,7 @@ describe("recovery codes", () => {
 
   it("also confirm identity for step-up and for a password reset when the phone is lost", async () => {
     const o = await ownerWithTwoStep();
-    const { codes } = await o.req("POST", "/api/me/recovery-codes");
+    const { codes } = await newCodes(o);
     o.at(11 * 60);
     expect((await o.req("POST", "/api/auth/reauth", { password: PASSWORD, totp: codes[0] })).status).toBe(200);
     expect((await o.req("POST", "/api/auth/reauth", { password: PASSWORD, totp: codes[0] })).status).toBe(401); // used up
@@ -334,7 +340,7 @@ describe("sole-owner protections", () => {
     // The manager enrols and makes recovery codes.
     const enrol = await (await f.call("POST", "/api/me/mfa/enroll", "manager")).json();
     expect((await f.call("POST", "/api/me/mfa/confirm", "manager", { code: totp(base32Decode(enrol.secret), now) })).status).toBe(200);
-    const { codes } = await (await f.call("POST", "/api/me/recovery-codes", "manager")).json();
+    const { codes } = await (await f.call("POST", "/api/me/recovery-codes", "manager", { replaces: null })).json();
     expect(await f.repos.recoveryCodes.status(f.users.manager)).toMatchObject({ remaining: 10 });
     expect((await f.call("POST", `/api/users/${f.users.manager}/disable-mfa`, "owner")).status).toBe(200);
     expect(await f.repos.recoveryCodes.status(f.users.manager)).toMatchObject({ remaining: 0 });
@@ -351,7 +357,7 @@ describe("sole-owner protections", () => {
 describe("security emails", () => {
   it("cover each change and never contain codes, secrets or session references", async () => {
     const o = await ownerWithTwoStep();
-    const { codes } = await o.req("POST", "/api/me/recovery-codes");
+    const { codes } = await newCodes(o);
     const begin = await o.req("POST", "/api/me/mfa/replace/begin");
     await o.req("POST", "/api/me/mfa/replace/confirm", { pending: begin.pending, code: totp(base32Decode(begin.secret), o.now()) });
     o.at(40);
@@ -426,7 +432,7 @@ describe("on PostgreSQL", () => {
     try {
       const o = await ownerWithTwoStep({ db });
       const before = await o.ownerRow();
-      const { codes } = await o.req("POST", "/api/me/recovery-codes");
+      const { codes } = await newCodes(o);
       const rows = await db.query<{ code_hash: string; used_at: Date | null; revoked_at: Date | null }>(
         "SELECT code_hash, used_at, revoked_at FROM recovery_codes WHERE user_id = $1 ORDER BY id", [o.f.users.owner]);
       expect(rows).toHaveLength(10);
@@ -441,7 +447,7 @@ describe("on PostgreSQL", () => {
       o.at(30);
       expect((await o.signIn({ recoveryCode: codes[0] })).status).toBe(200);
       o.at(60); await stepUp(o);
-      await o.req("POST", "/api/me/recovery-codes");
+      await newCodes(o);
       const counts = (await db.query<{ total: number; used: number; revoked: number; live: number }>(
         `SELECT count(*)::int AS total, count(used_at)::int AS used, count(revoked_at)::int AS revoked,
                 count(*) FILTER (WHERE used_at IS NULL AND revoked_at IS NULL)::int AS live FROM recovery_codes`))[0]!;
@@ -462,7 +468,7 @@ describe("on PostgreSQL", () => {
     const db: Db = await pgliteDb(); await migrate(db);
     try {
       const o = await ownerWithTwoStep({ db });
-      const { codes } = await o.req("POST", "/api/me/recovery-codes");
+      const { codes } = await newCodes(o);
       o.at(30);
       const results = await Promise.all([o.signIn({ recoveryCode: codes[0] }), o.signIn({ recoveryCode: codes[0] })]);
       expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
