@@ -131,15 +131,31 @@ export interface RecoveryCodeStatus {
   createdAt: string | null;
 }
 
+export type ReplaceRecoveryCodesResult =
+  | { ok: true; previousRevoked: number; createdAt: string }
+  /** The current set is no longer the one the caller saw: nothing was changed. */
+  | { ok: false; current: string | null };
+
 export interface RecoveryCodeRepository {
-  /** Atomically revoke every live code for the user and store the new set. Returns how many were revoked. */
-  replaceForUser(userId: string, codeHashes: string[], at: string): Promise<number>;
+  /**
+   * Atomically, one request per user at a time: if the user's current set (its `createdAt`, or null for
+   * none) is still `expectedCurrent`, revoke every live code and store the new set; otherwise change
+   * nothing. So of two overlapping requests that saw the same set, exactly one succeeds, and nobody is
+   * shown codes that a later request already revoked. The new set is dated `at`, or the latest existing
+   * set's time if the clock is behind it, so a revocation is never dated before the set it revokes.
+   */
+  replaceForUser(userId: string, codeHashes: string[], at: string, expectedCurrent: string | null): Promise<ReplaceRecoveryCodesResult>;
   /** Atomically mark one live code used. True only for the first use of a live code. */
   consume(userId: string, codeHash: string, at: string): Promise<boolean>;
   status(userId: string): Promise<RecoveryCodeStatus>;
   /** Revoke every live code for the user (for example when two-step verification is reset). Returns how many. */
   revokeAllForUser(userId: string, at: string): Promise<number>;
 }
+
+/** Same instant, whatever the textual form (PostgreSQL and JavaScript format times differently). */
+export const sameInstant = (a: string | null, b: string | null) => (a === null || b === null ? a === b : Date.parse(a) === Date.parse(b));
+/** The later of two ISO times. */
+export const laterOf = (a: string, b: string | null) => (b !== null && Date.parse(b) > Date.parse(a) ? b : a);
 
 export interface ApiTokenRecord {
   id: string;

@@ -82,7 +82,7 @@ describe("security emails through the production wiring", () => {
       await settle(() => p.resend.sent.length >= 1);
       expect(subjects(p.resend.sent)).toEqual(["Two-step verification is on"]);
 
-      const { codes } = await p.rt.auth.generateRecoveryCodes(await s1.ctx());
+      const { codes } = await p.rt.auth.generateRecoveryCodes(await s1.ctx(), null);
       await settle(() => p.resend.sent.length >= 2);
       expect(p.resend.sent.at(-1)!.body.subject).toBe("New recovery codes were created");
 
@@ -137,7 +137,7 @@ describe("security emails through the production wiring", () => {
       const s = await p.signIn(p.owner.id);
       const e = await p.rt.auth.beginMfaEnrolment(await s.ctx());
       await p.rt.auth.confirmMfaEnrolment(await s.ctx(), totp(base32Decode(e.secret), p.now()));
-      await p.rt.auth.generateRecoveryCodes(await s.ctx());
+      await p.rt.auth.generateRecoveryCodes(await s.ctx(), null);
       await p.rt.auth.changePassword(await s.ctx(), PASSWORD, "another long passphrase 42");
       await settle(() => p.resend.sent.length >= 3);
       const codes = p.resend.sent.find((x) => x.body.subject === "New recovery codes were created")!;
@@ -158,7 +158,7 @@ describe("security emails through the production wiring", () => {
       const s = await p.signIn(p.owner.id);
       const e = await p.rt.auth.beginMfaEnrolment(await s.ctx());
       await p.rt.auth.confirmMfaEnrolment(await s.ctx(), totp(base32Decode(e.secret), p.now()));
-      await p.rt.auth.generateRecoveryCodes(await s.ctx());
+      await p.rt.auth.generateRecoveryCodes(await s.ctx(), null);
       await settle(() => p.logs.filter((l) => l.includes("accepted by Resend")).length >= 2);
       await settle(() => false); // let the audit writes land
       const events = (await p.rt.audit.list(50)).filter((x) => x.action.startsWith("email."));
@@ -178,7 +178,7 @@ describe("security emails through the production wiring", () => {
       const e = await p.rt.auth.beginMfaEnrolment(await s.ctx());
       await p.rt.auth.confirmMfaEnrolment(await s.ctx(), totp(base32Decode(e.secret), p.now()));
       await settle(() => p.resend.sent.length >= 1);
-      await p.rt.auth.generateRecoveryCodes(await s.ctx());
+      await p.rt.auth.generateRecoveryCodes(await s.ctx(), null);
       await settle(() => p.resend.sent.length >= 3);
       const tries = p.resend.sent.slice(1);
       expect(tries.map((x) => x.body.subject)).toEqual(["New recovery codes were created", "New recovery codes were created"]);
@@ -196,7 +196,7 @@ describe("security emails through the production wiring", () => {
       const e = await p.rt.auth.beginMfaEnrolment(await s.ctx());
       await p.rt.auth.confirmMfaEnrolment(await s.ctx(), totp(base32Decode(e.secret), p.now()));
       await settle(() => p.resend.sent.length >= 1);
-      const r = await p.rt.auth.generateRecoveryCodes(await s.ctx()); // the action itself still succeeds
+      const r = await p.rt.auth.generateRecoveryCodes(await s.ctx(), null); // the action itself still succeeds
       expect(r.codes).toHaveLength(10);
       await settle(() => p.logs.some((l) => l.includes("not delivered")));
       expect(p.resend.sent).toHaveLength(4); // 1 + 3 attempts
@@ -283,7 +283,7 @@ describe("security email content", () => {
       const s = await p.signIn(p.owner.id);
       const e = await p.rt.auth.beginMfaEnrolment(await s.ctx());
       await p.rt.auth.confirmMfaEnrolment(await s.ctx(), totp(base32Decode(e.secret), p.now()));
-      const { codes } = await p.rt.auth.generateRecoveryCodes(await s.ctx());
+      const { codes } = await p.rt.auth.generateRecoveryCodes(await s.ctx(), null);
       p.at(40);
       await p.signIn(p.owner.id, { recoveryCode: codes[0] });
       const begin = await p.rt.auth.beginMfaReplacement(await s.ctx());

@@ -108,7 +108,13 @@ async function harness(opts: { store?: Store; email?: string; resend?: ReturnTyp
       async stepUp() { expect((await d.req("POST", "/api/auth/reauth", { password: PASSWORD, totp: code() })).status).toBe(200); },
       async signOut() { await d.req("POST", "/api/auth/logout"); cookie = null; },
       status: () => d.req("GET", "/api/me/recovery-codes"),
-      async generate() { const r = await d.req("POST", "/api/me/recovery-codes"); expect(r.status).toBe(201); return r as Json & { codes: string[]; createdAt: string }; },
+      /** As the dashboard does it: read the current set, then say which one the new set replaces. */
+      async generate() {
+        const s = await d.status();
+        const r = await d.req("POST", "/api/me/recovery-codes", { replaces: s.createdAt });
+        expect(r.status).toBe(201);
+        return r as Json & { codes: string[]; createdAt: string };
+      },
     };
     return d;
   };
@@ -372,56 +378,112 @@ describe("7. codes are created even when email delivery fails", () => {
   });
 });
 
-async function concurrentGeneration(store: () => Store, email?: string) {
+/**
+ * Overlapping "create recovery codes" requests: a double tap on the iPhone and taps on the laptop, all sent
+ * after looking at the same set. Exactly one may succeed; every other one is refused with 409 and changes
+ * nothing, so nobody is shown codes that were already replaced, and no request fails with 500.
+ */
+async function overlappingRequests(h: Harness, devices: ReturnType<Harness["device"]>[]) {
+  const seen = (await devices[0]!.status()).createdAt as string | null;
+  const emailsBefore = h.resend.sent.length;
+  const auditBefore = (await h.rt.audit.list(500)).filter((e) => e.action === "auth.recovery_codes_generated" && e.target === h.owner.id).length;
+  const results = await Promise.all(devices.map((d) => d.req("POST", "/api/me/recovery-codes", { replaces: seen })));
+  expect(results.map((r) => r.status).filter((s) => s !== 201 && s !== 409)).toEqual([]); // never 500
+  const created = results.filter((r) => r.status === 201);
+  const refused = results.filter((r) => r.status === 409);
+  expect(created).toHaveLength(1);
+  for (const r of refused) {
+    expect(r.error).toBe("recovery_codes_changed");
+    expect(r.codes).toBeUndefined(); // a refused request shows no codes
+  }
+  const winner = created[0]!;
+  // Exactly one live set: the codes that were shown.
+  await expectInSync(h, devices[0]!, { remaining: 10, total: 10 });
+  expect((await devices[0]!.status()).createdAt).toBe(winner.createdAt);
+  // Recorded once; one email; the audit chain verifies.
+  const auditAfter = (await h.rt.audit.list(500)).filter((e) => e.action === "auth.recovery_codes_generated" && e.target === h.owner.id).length;
+  expect(auditAfter - auditBefore).toBe(1);
+  for (let i = 0; i < 100 && h.resend.sent.length < emailsBefore + 1; i++) await new Promise((r) => setTimeout(r, 10));
+  expect(h.resend.sent.slice(emailsBefore).filter((m) => m.tag === "security_recovery_codes_generated")).toHaveLength(1);
+  expect(await h.rt.audit.verify()).toBe(true);
+  return winner as Json & { codes: string[]; createdAt: string };
+}
+
+async function concurrentGeneration(store: () => Store, rounds: number, email?: string) {
   const h = await make({ store: store(), tickMsPerCall: true, ...(email ? { email } : {}) });
   const laptop = h.device(LAPTOP);
   expect((await laptop.signIn()).status).toBe(200);
-  // A double tap on the iPhone and the laptop at the same time: eight requests in flight at once.
-  const results = await Promise.all([
-    ...Array.from({ length: 5 }, () => h.iphone.req("POST", "/api/me/recovery-codes")),
-    ...Array.from({ length: 3 }, () => laptop.req("POST", "/api/me/recovery-codes")),
-  ]);
-  // Known issue (see "known issue" below): on a real PostgreSQL server a request can be refused with 500
-  // when requests overlap. A refused request must save nothing; the data must stay correct either way.
-  for (const r of results) expect([201, 500]).toContain(r.status);
-  const created = results.filter((r) => r.status === 201);
-  expect(created.length).toBeGreaterThan(0);
-  // Exactly one set is live: ten codes, all from one request that succeeded.
-  await expectInSync(h, h.iphone, { remaining: 10, total: 10 });
-  expect(await h.rows()).toMatchObject({ live: 10, revoked: (created.length - 1) * 10, sets: 1 });
-  const status = await h.iphone.status();
-  const winners = created.filter((r) => r.createdAt === status.createdAt);
-  expect(winners).toHaveLength(1);
-  const loser = created.find((r) => r.createdAt !== status.createdAt);
-  if (loser) expect((await h.device(IPHONE).signIn({ recoveryCode: loser.codes[0] })).status).toBe(401);
-  expect((await h.device(IPHONE).signIn({ recoveryCode: winners[0]!.codes[0] })).status).toBe(200);
-  // Each successful request was recorded once, and the audit chain is intact.
-  const generated = (await h.rt.audit.list(200)).filter((e) => e.action === "auth.recovery_codes_generated" && e.target === h.owner.id);
-  expect(generated).toHaveLength(created.length);
-  expect(await h.rt.audit.verify()).toBe(true);
-  return { refused: results.length - created.length };
+  const taps = [h.iphone, h.iphone, h.iphone, h.iphone, h.iphone, laptop, laptop, laptop];
+  let previous: (Json & { codes: string[]; createdAt: string }) | null = null;
+  let first: string[] | null = null;
+  for (let round = 0; round < rounds; round++) {
+    if (round > 0) h.advance(61); // a minute apart: eight requests a round stay under the 30-per-minute limit
+    if (round > 0 && round % 4 === 0) { await h.iphone.stepUp(); await laptop.stepUp(); } // stay inside the step-up window
+    const winner = await overlappingRequests(h, taps);
+    expect(await h.rows()).toMatchObject({ live: 10, revoked: round * 10, sets: 1 });
+    if (previous) { // the set shown in the previous round is fully revoked (checked in the database, not by trying
+      // codes: five wrong recovery codes would lock the account, as they should)
+      const [left] = await h.db.query<{ n: number }>("SELECT count(*)::int AS n FROM recovery_codes WHERE user_id = $1 AND created_at = $2 AND revoked_at IS NULL", [h.owner.id, previous.createdAt]);
+      expect(left!.n).toBe(0);
+    }
+    first ??= winner.codes;
+    previous = winner;
+  }
+  if (rounds > 1) expect((await h.device(IPHONE).signIn({ recoveryCode: first![0] })).status).toBe(401); // replaced long ago
+  expect((await h.device(IPHONE).signIn({ recoveryCode: previous!.codes[0] })).status).toBe(200);
 }
 
 describe("8. simultaneous and duplicate generation requests", () => {
-  it("eight requests at once from two devices leave exactly one live set of ten, the one shown last", async () => {
-    const { refused } = await concurrentGeneration(pgliteStore);
-    expect(refused).toBe(0); // PGlite runs one transaction at a time
+  it("eight overlapping requests from two devices: one set of ten, seven clear refusals, no server error", async () => {
+    await concurrentGeneration(pgliteStore, 3);
   });
 
-  /**
-   * Known issue, recorded here and not fixed in this test-only change. A request reads the clock before it
-   * waits for the row lock. If an overlapping request that read the clock later takes the lock first, the
-   * earlier request then revokes the newer set with a revoked_at before its created_at, the CHECK
-   * constraint refuses it, and that request answers 500 and saves nothing. The other request's set stays
-   * live, so no codes are lost, but a double tap can show an error. Found by the real-PostgreSQL run below.
-   * `it.fails` keeps CI green while the issue exists and turns red once it is fixed, to be updated then.
-   */
-  it.fails("known issue: a request that read the clock earlier but got the lock later is refused", async () => {
+  it("a device showing an older set cannot replace a newer one made elsewhere; it is told to look again", async () => {
+    const h = await make();
+    const laptop = h.device(LAPTOP);
+    expect((await laptop.signIn()).status).toBe(200);
+    const seenOnPhone = (await h.iphone.status()).createdAt; // the iPhone shows "no recovery codes"
+    const made = await laptop.generate(); // meanwhile the laptop creates a set
+    const late = await h.iphone.req("POST", "/api/me/recovery-codes", { replaces: seenOnPhone });
+    expect(late).toMatchObject({ status: 409, error: "recovery_codes_changed" });
+    expect(late.codes).toBeUndefined();
+    await expectInSync(h, h.iphone, { remaining: 10, total: 10 });
+    expect((await h.iphone.status()).createdAt).toBe(made.createdAt);
+    expect((await h.device(IPHONE).signIn({ recoveryCode: made.codes[0] })).status).toBe(200); // the laptop's codes still work
+  });
+
+  it("the server asks which set is being replaced; a request that does not say is refused and changes nothing", async () => {
+    const h = await make();
+    const { codes } = await h.iphone.generate();
+    for (const body of [{}, { replaces: "yesterday" }, { replaces: 12 }]) {
+      expect((await h.iphone.req("POST", "/api/me/recovery-codes", body)).status).toBe(400);
+    }
+    await expectInSync(h, h.iphone, { remaining: 10, total: 10 });
+    expect((await h.device(LAPTOP).signIn({ recoveryCode: codes[0] })).status).toBe(200);
+  });
+
+  it("a request whose clock reads earlier than the newest set still succeeds, dated after that set", async () => {
+    // This used to fail: the revocation was dated before the newer set and the database refused it (500).
     const h = await make();
     const repo = h.rt.repos.recoveryCodes;
     const hashes = (n: number) => Array.from({ length: 10 }, (_, i) => (n * 16 + i).toString(16).padStart(64, "0"));
-    await repo.replaceForUser(h.owner.id, hashes(1), "2026-12-19T10:00:00.002Z"); // the later request commits first
-    await repo.replaceForUser(h.owner.id, hashes(2), "2026-12-19T10:00:00.001Z"); // the earlier one: should succeed
+    const later = "2026-12-19T10:00:00.002Z", earlier = "2026-12-19T10:00:00.001Z";
+    expect(await repo.replaceForUser(h.owner.id, hashes(1), later, null)).toMatchObject({ ok: true });
+    expect(await repo.replaceForUser(h.owner.id, hashes(2), earlier, later)).toEqual({ ok: true, previousRevoked: 10, createdAt: later });
+    const bad = await h.db.query("SELECT count(*)::int AS n FROM recovery_codes WHERE revoked_at < created_at OR used_at < created_at");
+    expect(bad).toEqual([{ n: 0 }]);
+    expect(await h.rows()).toMatchObject({ live: 10, revoked: 10, sets: 1 });
+  });
+});
+
+describe("the dashboard blocks double taps", () => {
+  it("one request at a time, the button disabled while it runs, and the set being replaced sent along", () => {
+    const handler = DASHBOARD.slice(DASHBOARD.indexOf('sec?.dataset.sec === "codes"'), DASHBOARD.indexOf('sec?.dataset.sec === "copy-codes"'));
+    expect(handler).toMatch(/if \(codesInFlight\) return;\s+codesInFlight = true; sec\.disabled = true;/);
+    expect(handler).toMatch(/finally \{ codesInFlight = false; sec\.disabled = false; \}/);
+    expect(handler).toContain('body: JSON.stringify({ replaces: status.createdAt })');
+    expect(handler).toContain('err.body?.error === "recovery_codes_changed"');
+    expect(DASHBOARD).toContain("let codesInFlight = false;");
   });
 });
 
@@ -438,7 +500,8 @@ describe.runIf(!!REAL_PG)("on a real PostgreSQL server (TEST_DATABASE_URL)", () 
     await h.restart();
     await expectInSync(h, h.iphone, { remaining: 9, total: 10 });
   });
-  it("8. concurrent generation with a connection pool and row locks", async () => {
-    await concurrentGeneration(() => postgresStore(REAL_PG!), unique());
-  });
+  // Repeated rounds of overlapping requests through a connection pool with real row locks.
+  it("8. overlapping generation requests, repeated", async () => {
+    await concurrentGeneration(() => postgresStore(REAL_PG!), Number(process.env.TEST_ROUNDS ?? 25), unique());
+  }, 120_000);
 });

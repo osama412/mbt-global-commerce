@@ -66,6 +66,10 @@ verification is never off at any point.
   counts toward the 5-attempt lock. A recovery code also works for step-up and for a password-reset link.
 - **Create a new set** revokes every unused code from the old set in the same transaction. Rows are marked used
   or revoked, never deleted.
+- A request to create codes names the set it replaces (`replaces`: that set's time, or null for none). If another
+  tap, tab or device changed the set first, the request is refused (409) and changes nothing, so you are never
+  shown codes that were already replaced. The button also ignores taps while a request is running. Revocation
+  and use times are never dated before the set, even if the clock is behind.
 - A reminder appears above every page while you have no codes, or 3 or fewer.
 
 ## Alerts
