@@ -4,6 +4,7 @@ import { ROLES, type Principal, type Role } from "../core/rbac.js";
 import type { ApiTokenRepository, OneTimeTokenRepository, SessionRecord, SessionRepository, UserRecord, UserRepository } from "../db/repositories.js";
 import { DEFAULT_SCRYPT, generatePassword, hashPassword, needsRehash, passwordProblems, verifyPassword } from "./passwords.js";
 import { open, seal } from "./secretbox.js";
+import type { SignInRefusal } from "./diagnostics.js";
 import { base32Encode, newTotpSecret, otpauthUri, verifyTotp, checkTotpCode } from "./totp.js";
 
 export const sha256Hex = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -115,6 +116,8 @@ export interface AuthDeps {
   generateSetupCodes?: boolean;
   /** If set, owner setup only accepts this email (OWNER_EMAIL). */
   ownerEmail?: string | undefined;
+  /** Private diagnostics (server log only): why a sign-in was refused. The browser still gets a generic answer. */
+  onSignInRefused?: (r: SignInRefusal) => void;
 }
 
 export interface SessionContext {
@@ -157,15 +160,20 @@ export class AuthService {
     if (!usable) {
       await this.burnPasswordCheck(input.password);
       await audit.record("anonymous", "auth.login_failed", "user", { reason: "unknown_or_inactive", ip: input.ip ?? null });
+      this.refused(!user ? { kind: "unknown_email", typedEmail: input.email }
+        : user.isServiceAccount ? { kind: "service_account", role: user.role }
+        : !user.isActive ? { kind: "inactive", role: user.role } : { kind: "no_password", role: user.role });
       return { ok: false, reason: "invalid_credentials" };
     }
     if (user.lockedUntil && Date.parse(user.lockedUntil) > now.getTime()) {
       await this.burnPasswordCheck(input.password);
       await audit.record(user.id, "auth.login_failed", user.id, { reason: "locked", ip: input.ip ?? null });
+      this.refused({ kind: "locked", role: user.role, lockedUntil: user.lockedUntil });
       return { ok: false, reason: "invalid_credentials" };
     }
     if (!(await verifyPassword(input.password, user.passwordHash!))) {
-      await this.failed(user, "bad_password", input.ip);
+      const after = await this.failed(user, "bad_password", input.ip);
+      this.refused({ kind: "bad_password", role: user.role, ...after });
       return { ok: false, reason: "invalid_credentials" };
     }
     if (user.mfaEnabled) {
@@ -175,13 +183,13 @@ export class AuthService {
       const code = await this.checkTotpDetailed(user, input.totp);
       if (code === "reused") {
         await audit.record(user.id, "auth.login_failed", user.id, { reason: "totp_reused", ip: input.ip ?? null });
+        this.refused({ kind: "code_reused", role: user.role });
         return { ok: false, reason: "code_reused" };
       }
       if (code === "invalid") {
-        await this.failed(user, "bad_totp", input.ip);
-        const after = await users.findById(user.id);
-        const locked = !!after?.lockedUntil && Date.parse(after.lockedUntil) > this.now().getTime();
-        return { ok: false, reason: locked ? "invalid_credentials" : "invalid_code" };
+        const after = await this.failed(user, "bad_totp", input.ip);
+        this.refused({ kind: "bad_code", role: user.role, ...after });
+        return { ok: false, reason: after.lockedUntil ? "invalid_credentials" : "invalid_code" };
       }
     }
 
@@ -191,12 +199,21 @@ export class AuthService {
     return this.startSession(updated, input.ip, input.userAgent);
   }
 
+  /** Records a failed attempt. Returns the counter and, if this attempt locked the account, the lock's end. */
   private async failed(user: UserRecord, reason: string, ip?: string | null) {
     const lockUntil = new Date(this.now().getTime() + this.config.lockoutMs).toISOString();
     const after = await this.deps.users.recordFailedLogin(user.id, this.config.maxFailedLogins, lockUntil);
     const locked = after?.lockedUntil === lockUntil;
     await this.deps.audit.record(user.id, locked ? "auth.account_locked" : "auth.login_failed", user.id, { reason, ip: ip ?? null });
     if (locked) this.notify((n) => n.accountLocked(user));
+    return {
+      failedCount: after?.failedLoginCount ?? 0, maxAttempts: this.config.maxFailedLogins,
+      lockedUntil: locked ? lockUntil : null, lockMinutes: Math.round(this.config.lockoutMs / 60_000),
+    };
+  }
+
+  private refused(r: SignInRefusal) {
+    try { this.deps.onSignInRefused?.(r); } catch { /* diagnostics never affect sign-in */ }
   }
 
   /** Fire-and-forget: security emails never block or fail the request. */

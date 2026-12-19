@@ -12,6 +12,7 @@ import { dbFromEnv, type Db } from "./db/sql.js";
 import { llmFromEnv, type StructuredLlm } from "./ai/llm.js";
 import { MeteredLlm, budgetFromEnv } from "./ai/usage.js";
 import { mailerFromEnv, type Mailer } from "./notify/email.js";
+import { describeRefusal } from "./auth/diagnostics.js";
 import { Notifier } from "./notify/notifier.js";
 
 export interface Runtime {
@@ -60,6 +61,8 @@ export function buildRuntime(db: Db, env: NodeJS.ProcessEnv, now: () => Date = (
       setupToken: env.OWNER_SETUP_TOKEN?.trim() || undefined,
       generateSetupCodes: env.NODE_ENV !== "production",
       ownerEmail: env.OWNER_EMAIL?.trim() || undefined,
+      // Why a sign-in was refused, in the private server log only (no passwords, codes, full emails or IPs).
+      onSignInRefused: (r) => console.warn(describeRefusal(r)),
     }),
     limiter: new RateLimiter(repos.rateLimits, now),
     close: async () => { await notifier.flushApprovals().catch(() => undefined); await db.close(); },

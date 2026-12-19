@@ -209,6 +209,23 @@ Email: Resend accepts this key (sending access).
 With the Railway CLI on a computer, `railway ssh` and then `npm run email:check:prod` prints the same check from the
 running service. It sends no email.
 
+### If you cannot sign in
+The browser always shows the same message, so nobody can probe for accounts or passwords. The real reason is in the
+app's **Deploy Logs** in Railway, which only you can see. No database commands are needed.
+
+- **At every start**, the log shows the owner account's status and the latest sign-in events, for example:
+  `Owner account: active, two-step verification on, email m•••@g•••.com (24 characters), password set, 0 failed attempt(s)…, not locked, password last changed …`
+- **At every refused sign-in**, one line names the reason:
+
+| Log says | Meaning | What to do |
+|---|---|---|
+| `no active account uses the email typed (x•••@y•••.com, N characters)` | The email typed is not the account's email | Compare with the masked email and length in the `Owner account:` line |
+| `wrong password for the owner account (failure 2 of 5…)` | The email is right, the password is not | Reset the password; save the new one in Passwords first, then paste it into both boxes |
+| `locked until 18:55 UTC… The password was not checked` | Too many failures | Wait until that time, then try once |
+| `password correct, but the 6-digit code…` | Only the code was wrong or reused | Wait for a new code |
+
+Passwords, codes, full email addresses and IP addresses are never written to the log.
+
 ## 6. Claude with a $20 monthly / $3 daily limit 💳
 1. Go to **https://console.anthropic.com**, then **Billing**, and add credit.
 2. Go to **Limits** and set a monthly spend limit of $25. This is a second safety net above the app's $20.

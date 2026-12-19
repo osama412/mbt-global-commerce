@@ -303,7 +303,9 @@
           <form id="passwordForm" class="panel stack">
             <h2 class="flush">Change password</h2>
             <label class="field">Current password<input class="mbt-input" type="password" name="currentPassword" autocomplete="current-password" required maxlength="256"></label>
-            <label class="field">New password (12 characters or more)<input class="mbt-input" type="password" name="newPassword" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+            <label class="field">New password (12 characters or more)<input class="mbt-input" type="password" name="newPassword" autocomplete="new-password" minlength="12" maxlength="256" required autocapitalize="off" autocorrect="off" spellcheck="false" data-pw="new"></label>
+            <label class="field">Type the new password again<input class="mbt-input" type="password" autocomplete="new-password" minlength="12" maxlength="256" required autocapitalize="off" autocorrect="off" spellcheck="false" data-pw="confirm"></label>
+            <label class="show-pw"><input type="checkbox" data-show-password> Show passwords</label>
             <div><button class="mbt-btn mbt-btn--primary btn-sm" type="submit">Change password</button></div>
             <p id="passwordResult" class="note" role="status">Changing your password signs out your other sessions.</p>
           </form>
@@ -448,6 +450,8 @@
     const id = e.target.id;
     if (id === "newUserForm" || id === "passwordForm" || id === "mfaConfirmForm") {
       e.preventDefault();
+      const mismatch = passwordMismatch(e.target);
+      if (mismatch) { $("#passwordResult").textContent = mismatch; return; }
       const f = Object.fromEntries(new FormData(e.target));
       try {
         if (id === "newUserForm") {
@@ -616,6 +620,15 @@
   }
   function hideAlt() { alt().hidden = true; alt().innerHTML = ""; $("#loginForm").hidden = false; }
   const back = `<p class="login__links"><a href="#" class="login__link" data-back>Back to sign in</a></p>`;
+  /** Returns a message if the two new-password boxes in this form differ, otherwise "". */
+  function passwordMismatch(form) {
+    const a = form.querySelector('[data-pw="new"]'), b = form.querySelector('[data-pw="confirm"]');
+    return a && b && a.value !== b.value ? "The two passwords do not match. Type the same new password in both boxes." : "";
+  }
+  document.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-show-password]")) return;
+    e.target.closest("form").querySelectorAll("[data-pw]").forEach((i) => { i.type = e.target.checked ? "text" : "password"; });
+  });
   const altError = (msg) => { const el = alt().querySelector(".login__error"); el.textContent = msg; el.hidden = false; };
   async function post(path, body) {
     const res = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -626,6 +639,11 @@
   }
   const field = (id, text, attrs) => `<label for="${id}" class="mbt-eyebrow mbt-eyebrow--on-dark">${text}</label><input id="${id}" class="mbt-input" ${attrs}>`;
   const CODE_ATTRS = 'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"';
+  // A new password is typed twice and can be shown, so a typo on a phone keyboard cannot set a password nobody knows.
+  const PW_ATTRS = 'type="password" autocomplete="new-password" required minlength="12" maxlength="256" autocapitalize="off" autocorrect="off" spellcheck="false"';
+  const newPasswordFields = (id, text) => `${field(id, text, `${PW_ATTRS} data-pw="new"`)}
+      ${field(`${id}Confirm`, "Type the new password again", `${PW_ATTRS} data-pw="confirm"`)}
+      <label class="show-pw show-pw--on-dark"><input type="checkbox" data-show-password> Show password</label>`;
 
   let setup = null; // { code, pending, mfaRequired } held in memory only
   async function showSetupCode() {
@@ -642,7 +660,7 @@
     showAlt(`<form data-alt="setup-complete" class="login__form"><p class="login__lead">Your owner account</p>
       ${field("setupName", "Your name", 'autocomplete="name" required minlength="2" maxlength="80"')}
       ${field("setupEmail", "Email", 'type="email" autocomplete="username" autocapitalize="off" required maxlength="254"')}
-      ${field("setupPassword", "Password (12 characters or more)", 'type="password" autocomplete="new-password" required minlength="12" maxlength="256"')}
+      ${newPasswordFields("setupPassword", "Password (12 characters or more)")}
       ${r.mfaRequired ? `<p class="login__lead">Two-step verification</p>
         <p class="login__fine">Tap the button to add MBT to your authenticator app (for example Apple Passwords, Google Authenticator or 1Password). If it does not open, choose "enter a setup key" in the app and type the key below.</p>
         ${otpLink(r.otpauthUri)}<p class="secret secret--dark">${esc(r.secret.match(/.{1,4}/g).join(" "))}</p>
@@ -663,7 +681,8 @@
     try { info = await post("/api/auth/password-reset/inspect", { token }); } catch {}
     if (!info.valid) return showAlt(`<p class="login__lead">This reset link has expired or was already used.</p><p class="login__links"><a href="#forgot" class="login__link">Request a new link</a></p>${back}`);
     showAlt(`<form data-alt="reset" class="login__form"><p class="login__lead">Choose a new password</p>
-      ${field("resetPassword", "New password (12 characters or more)", 'type="password" autocomplete="new-password" required minlength="12" maxlength="256"')}
+      <p class="login__fine">Tip: create the new password in the Passwords app first, then paste it into both boxes.</p>
+      ${newPasswordFields("resetPassword", "New password (12 characters or more)")}
       ${info.mfaRequired ? field("resetTotp", "Authenticator code", `${CODE_ATTRS} required`) : ""}
       <button class="mbt-btn mbt-btn--gold" type="submit">Save new password</button><p class="login__error" role="alert" hidden></p>${back}</form>`);
   }
@@ -691,6 +710,8 @@
     const kind = e.target.dataset.alt;
     if (!kind) return;
     e.preventDefault();
+    const mismatch = passwordMismatch(e.target);
+    if (mismatch) return altError(mismatch);
     const btn = e.target.querySelector("button[type=submit]");
     btn.disabled = true;
     try {

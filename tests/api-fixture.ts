@@ -38,7 +38,7 @@ export interface FixtureOptions {
   shopifyWebhookSecret?: string;
   healthCheck?: () => Promise<boolean>;
   /** Owner-setup options as production wires them (OWNER_SETUP_TOKEN, OWNER_EMAIL, no generated codes). */
-  setup?: { setupToken?: string; generateSetupCodes?: boolean; ownerEmail?: string };
+  setup?: { setupToken?: string; generateSetupCodes?: boolean; ownerEmail?: string; onSignInRefused?: (r: import("../src/auth/diagnostics.js").SignInRefusal) => void };
   jobs?: JobSpec[];
   backup?: { create: () => Promise<BackupFile>; emailed: boolean };
 }
