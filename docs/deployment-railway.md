@@ -267,6 +267,8 @@ Activity page, after confirming their password.
 - **Restoring an emailed backup** needs a computer and takes a few minutes. Claude can run it for you in a session:
   `npm run db:restore -- --file <backup> --yes-replace-all-data` with `BACKUP_PASSPHRASE` set. It replaces the data
   in one transaction; if anything fails, nothing changes.
+- **Checking a backup without sharing it:** `npm run backup:verify -- --file <backup>` on your own computer. The full
+  recovery procedure, and what to keep outside Railway, is in `docs/disaster-recovery.md`.
 
 ## 9. Shopify development store (free)
 1. Sign up at **https://www.shopify.com/partners** and create a **development store**.

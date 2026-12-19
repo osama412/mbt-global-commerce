@@ -26,7 +26,8 @@
     "notify:daily:prod": "node dist/cli/daily-summary.js",
     "email:check": "tsx src/cli/email-check.ts",
     "email:check:prod": "node dist/cli/email-check.js",
-    "db:restore": "tsx src/cli/restore-backup.ts"
+    "db:restore": "tsx src/cli/restore-backup.ts",
+    "backup:verify": "tsx src/cli/verify-backup.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
