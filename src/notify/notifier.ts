@@ -224,6 +224,17 @@ export class Notifier {
     return this.deliver({ to: [user.email], subject: c.subject, tag, ...body });
   }
 
+  /** A daily scheduled job failed and will not be retried automatically. */
+  async scheduledJobFailed(label: string, slot: string, detail: string): Promise<SendResult> {
+    const subject = `Scheduled job failed: ${label}`;
+    const link = this.link("#activity");
+    return this.toOwners("scheduled_job_failed", subject, layout(subject, [
+      `"${label}" (${slot.replace(/^daily:/, "")}) did not complete and will not be retried automatically.`,
+      `Reason: ${detail.slice(0, 500)}`,
+      "Nothing that spends money or changes a marketplace is ever retried automatically. Check the Activity page before running anything by hand.",
+    ], link ? { href: link, label: "Open Activity" } : undefined));
+  }
+
   // ---------------------------------------------------------------- AI spend & daily summary
 
   async aiBudgetAlert(s: { month: { spentMicroUsd: number; limitMicroUsd: number } }): Promise<SendResult> {

@@ -718,14 +718,39 @@ export class PostgresOps implements OpsRepository {
     );
     return rows[0]?.id ?? null;
   }
-  async finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string) {
-    await this.q.query("UPDATE job_runs SET status = $2, detail = $3, finished_at = $4 WHERE id = $1::bigint", [id, status, detail?.slice(0, 2000) ?? null, at]);
+  async finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string, attempt?: number) {
+    const rows = attempt === undefined
+      ? await this.q.query("UPDATE job_runs SET status = $2, detail = $3, finished_at = $4 WHERE id = $1::bigint RETURNING id", [id, status, detail?.slice(0, 2000) ?? null, at])
+      : await this.q.query(
+        "UPDATE job_runs SET status = $2, detail = $3, finished_at = $4 WHERE id = $1::bigint AND status = 'running' AND attempts = $5 RETURNING id",
+        [id, status, detail?.slice(0, 2000) ?? null, at, attempt],
+      );
+    return rows.length === 1;
+  }
+  async failStaleJobs(job: string, staleBefore: string, at: string, detail: string) {
+    const rows = await this.q.query<Row>(
+      `UPDATE job_runs SET status = 'failed', detail = $4, finished_at = GREATEST($3::timestamptz, started_at)
+        WHERE job = $1 AND status = 'running' AND started_at < $2 RETURNING slot, attempts`,
+      [job, staleBefore, at, detail.slice(0, 2000)],
+    );
+    return rows.map((r) => ({ slot: r.slot as string, attempts: Number(r.attempts) }));
+  }
+  async retryJob(job: string, slot: string, at: string, opts: { failedBefore: string; maxAttempts: number }) {
+    // One UPDATE: concurrent callers (two ticks, two servers) cannot both win the same attempt.
+    const rows = await this.q.query<Row>(
+      `UPDATE job_runs SET status = 'running', attempts = attempts + 1, started_at = $3, finished_at = NULL, detail = NULL
+        WHERE job = $1 AND slot = $2 AND status = 'failed' AND attempts < $5 AND finished_at <= $4
+        RETURNING id::text AS id, attempts`,
+      [job, slot, at, opts.failedBefore, opts.maxAttempts],
+    );
+    return rows[0] ? { id: rows[0].id as string, attempt: Number(rows[0].attempts) } : null;
   }
   async recentJobs(limit: number): Promise<JobRunRecord[]> {
     const rows = await this.q.query<Row>("SELECT * FROM job_runs ORDER BY started_at DESC, id DESC LIMIT $1", [Math.max(1, Math.min(500, limit))]);
     return rows.map((r) => ({
       id: String(r.id), job: r.job as string, slot: r.slot as string, status: r.status as JobStatus,
       startedAt: iso(r.started_at), finishedAt: isoOrNull(r.finished_at), detail: (r.detail as string | null) ?? null,
+      attempts: Number(r.attempts ?? 1),
     }));
   }
 }

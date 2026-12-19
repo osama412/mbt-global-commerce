@@ -394,12 +394,25 @@ export class MemoryOps implements OpsRepository {
   async claimJob(job: string, slot: string, at: string) {
     if (this.jobs.some((j) => j.job === job && j.slot === slot)) return null;
     const id = String(++this.seq);
-    this.jobs.push({ id, job, slot, status: "running", startedAt: at, finishedAt: null, detail: null });
+    this.jobs.push({ id, job, slot, status: "running", startedAt: at, finishedAt: null, detail: null, attempts: 1 });
     return id;
   }
-  async finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string) {
+  async finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string, attempt?: number) {
     const j = this.jobs.find((x) => x.id === id);
-    if (j) Object.assign(j, { status, detail: detail?.slice(0, 2000) ?? null, finishedAt: at });
+    if (!j || (attempt !== undefined && (j.status !== "running" || j.attempts !== attempt))) return false;
+    Object.assign(j, { status, detail: detail?.slice(0, 2000) ?? null, finishedAt: at });
+    return true;
+  }
+  async failStaleJobs(job: string, staleBefore: string, at: string, detail: string) {
+    const stale = this.jobs.filter((j) => j.job === job && j.status === "running" && Date.parse(j.startedAt) < Date.parse(staleBefore));
+    for (const j of stale) Object.assign(j, { status: "failed", detail: detail.slice(0, 2000), finishedAt: at });
+    return stale.map((j) => ({ slot: j.slot, attempts: j.attempts }));
+  }
+  async retryJob(job: string, slot: string, at: string, opts: { failedBefore: string; maxAttempts: number }) {
+    const j = this.jobs.find((x) => x.job === job && x.slot === slot);
+    if (!j || j.status !== "failed" || j.attempts >= opts.maxAttempts || !j.finishedAt || Date.parse(j.finishedAt) > Date.parse(opts.failedBefore)) return null;
+    Object.assign(j, { status: "running", attempts: j.attempts + 1, startedAt: at, finishedAt: null, detail: null });
+    return { id: j.id, attempt: j.attempts };
   }
   async recentJobs(limit: number) {
     return [...this.jobs].sort((a, b) => b.startedAt.localeCompare(a.startedAt) || Number(b.id) - Number(a.id)).slice(0, Math.max(1, Math.min(500, limit))).map((j) => ({ ...j }));

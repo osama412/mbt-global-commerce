@@ -72,11 +72,14 @@ const backupPassphrase = env.BACKUP_PASSPHRASE || "";
 const ai = { llm: rt.llm, store: rt.repos.commerce, approvals: rt.approvals, agent: AI_AGENT, limits: DEFAULT_LIMITS };
 const scheduler = new Scheduler({
   ops: rt.repos.ops, stop: rt.emergencyStop, log: (l) => console.log(l),
+  onFinalFailure: (job, slot, detail) => rt.notifier.scheduledJobFailed(job.label, slot, detail).then(() => undefined),
   jobs: standardJobs({
     repos: rt.repos, approvals: rt.approvals, ai, notifier: rt.notifier, shopify,
     extra: backupPassphrase ? [{
       name: "backup", label: "Encrypted database backup by email", schedule: { dailyAtUtc: "03:00" }, usesAi: false,
       enabled: () => rt.mailer.kind === "resend",
+      // Makes a fresh encrypted backup and emails it: safe to try again later the same night.
+      sideEffects: "email", retry: { maxAttempts: 3, afterMinutes: 30 },
       run: async () => {
         const file = await createBackup(db, backupPassphrase);
         const sent = await rt.notifier.backupReady(file);
