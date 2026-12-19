@@ -27,7 +27,7 @@ describe("Resend key diagnostics (no secrets in output)", () => {
       const { fn, calls } = fakeFetch(() => json({ id: "e1" }));
       const m = new ResendMailer({ apiKey: pasted, from: " MBT <onboarding@resend.dev>\u00a0", fetch: fn });
       expect(m.keyFacts).toMatchObject({ junkAtEnds: true, problems: [], cleanedLength: KEY.length, last4: "stuv" });
-      expect(await m.send(msg)).toEqual({ status: "sent", id: "e1" });
+      expect(await m.send(msg)).toEqual({ status: "sent", id: "e1", attempts: 1 });
       expect((calls[0]!.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
       expect(JSON.parse(String(calls[0]!.init.body)).from).toBe("MBT <onboarding@resend.dev>");
     }
@@ -48,11 +48,11 @@ describe("Resend key diagnostics (no secrets in output)", () => {
 
   it("logs Resend's error type for authentication failures, but never other providers' messages", async () => {
     const m401 = new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fakeFetch(() => err(401, "validation_error", "API key is invalid")).fn });
-    expect(await m401.send(msg)).toEqual({ status: "failed", reason: "Resend returned 401 (validation_error: API key is invalid)" });
+    expect(await m401.send(msg)).toEqual({ status: "failed", reason: "Resend returned 401 (validation_error: API key is invalid)", attempts: 1 });
     const m422 = new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fakeFetch(() => err(422, "validation_error", "Invalid `to` owner@mbt.test")).fn });
-    expect(await m422.send(msg)).toEqual({ status: "failed", reason: "Resend returned 422 (validation_error)" });
+    expect(await m422.send(msg)).toEqual({ status: "failed", reason: "Resend returned 422 (validation_error)", attempts: 1 });
     const odd = new ResendMailer({ apiKey: KEY, from: "a@mbt.test", fetch: fakeFetch(() => json({ name: "<script>", message: KEY }, 401)).fn });
-    expect(await odd.send(msg)).toEqual({ status: "failed", reason: "Resend returned 401" });
+    expect(await odd.send(msg)).toEqual({ status: "failed", reason: "Resend returned 401", attempts: 1 });
   });
 
   it("checks the key with Resend without sending an email, and reads each answer correctly", async () => {
@@ -90,7 +90,7 @@ describe("Resend email", () => {
     const { fn, calls } = fakeFetch(() => json({ id: "email_123" }));
     const m = new ResendMailer({ apiKey: "re_test_key", from: "MBT Global Commerce <alerts@mail.mbt.test>", fetch: fn });
     const r = await m.send({ to: ["owner@mbt.test", "not-an-email"], subject: "Hello", text: "Body", html: "<p>Body</p>", tag: "daily summary" });
-    expect(r).toEqual({ status: "sent", id: "email_123" });
+    expect(r).toEqual({ status: "sent", id: "email_123", attempts: 1 });
     expect(calls[0]!.url).toBe("https://api.resend.com/emails");
     const h = calls[0]!.init.headers as Record<string, string>;
     expect(h.Authorization).toBe("Bearer re_test_key");
@@ -102,9 +102,11 @@ describe("Resend email", () => {
 
   it("reports failures without throwing or echoing the provider's response", async () => {
     const m = new ResendMailer({ apiKey: "re_x", from: "a@mbt.test", fetch: fakeFetch(() => json({ message: "secret detail" }, 422)).fn });
-    expect(await m.send({ to: ["o@mbt.test"], subject: "s", text: "t", tag: "x" })).toEqual({ status: "failed", reason: "Resend returned 422" });
-    const offline = new ResendMailer({ apiKey: "re_x", from: "a@mbt.test", fetch: fakeFetch(() => { throw new TypeError("fetch failed"); }).fn });
-    expect(await offline.send({ to: ["o@mbt.test"], subject: "s", text: "t", tag: "x" })).toEqual({ status: "failed", reason: "network error" });
+    expect(await m.send({ to: ["o@mbt.test"], subject: "s", text: "t", tag: "x" })).toEqual({ status: "failed", reason: "Resend returned 422", attempts: 1 });
+    const down = fakeFetch(() => { throw new TypeError("fetch failed"); });
+    const offline = new ResendMailer({ apiKey: "re_x", from: "a@mbt.test", fetch: down.fn, sleep: async () => undefined });
+    expect(await offline.send({ to: ["o@mbt.test"], subject: "s", text: "t", tag: "x" })).toEqual({ status: "failed", reason: "network error", attempts: 3 });
+    expect(down.calls).toHaveLength(3); // temporary failures are retried
   });
 
   it("is configured from the environment; without a key it logs, and in production logs only the subject", async () => {

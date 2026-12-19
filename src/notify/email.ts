@@ -18,7 +18,11 @@ export interface EmailMessage {
   attachments?: { filename: string; content: Buffer }[];
 }
 
-export type SendResult = { status: "sent"; id: string } | { status: "logged" } | { status: "failed"; reason: string };
+/** `attempts`: how many requests were made (temporary failures are retried). */
+export type SendResult =
+  | { status: "sent"; id: string; attempts?: number }
+  | { status: "logged" }
+  | { status: "failed"; reason: string; attempts?: number };
 
 export interface Mailer {
   readonly kind: "resend" | "log";
@@ -34,7 +38,22 @@ export interface ResendConfig {
   fetch?: FetchFn;
   baseUrl?: string;
   timeoutMs?: number;
+  /** Attempts per message for temporary failures (rate limit, 5xx, timeout, network). Default 3. */
+  maxAttempts?: number;
+  /** Injected in tests; waits between retries. */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * Worth retrying (same Idempotency-Key, so never a duplicate): 5xx (Resend had a problem), 429 for the
+ * per-second rate limit (but not a daily or monthly quota, which a retry cannot fix), and 409
+ * concurrent_idempotent_requests (an earlier attempt is still being processed; the retry gets its result).
+ */
+const TEMPORARY = (status: number, type: string) =>
+  status >= 500 ||
+  (status === 429 && !/quota_exceeded/.test(type)) ||
+  (status === 409 && type.startsWith("concurrent_idempotent_requests"));
+const MAX_WAIT_MS = 10_000;
 
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
@@ -152,32 +171,41 @@ export class ResendMailer implements Mailer {
     const to = msg.to.filter((a) => EMAIL.test(a));
     if (!to.length) return { status: "failed", reason: "no valid recipients" };
     if (this.keyFacts.problems.length) return { status: "failed", reason: `RESEND_API_KEY is unusable: ${this.keyFacts.problems.join("; ")}` };
-    try {
-      const res = await this.fetchFn(`${this.cfg.baseUrl ?? "https://api.resend.com"}/emails`, {
-        method: "POST",
-        headers: {
-          ...this.headers(),
-          "Content-Type": "application/json",
-          // Retries of the same message never send twice.
-          "Idempotency-Key": randomUUID(),
-        },
-        body: JSON.stringify({
-          from: this.from, to, subject: msg.subject.slice(0, 200), text: msg.text,
-          ...(msg.html ? { html: msg.html } : {}),
-          ...(msg.attachments?.length ? { attachments: msg.attachments.map((a) => ({ filename: a.filename, content: a.content.toString("base64") })) } : {}),
-          tags: [{ name: "category", value: msg.tag.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) }],
-        }),
-        signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 10_000),
-      });
-      if (!res.ok) {
+    // One key per message, reused by every retry: Resend sends a message at most once even if an
+    // earlier attempt did go through and only its answer was lost.
+    const idempotencyKey = randomUUID();
+    const body = JSON.stringify({
+      from: this.from, to, subject: msg.subject.slice(0, 200), text: msg.text,
+      ...(msg.html ? { html: msg.html } : {}),
+      ...(msg.attachments?.length ? { attachments: msg.attachments.map((a) => ({ filename: a.filename, content: a.content.toString("base64") })) } : {}),
+      tags: [{ name: "category", value: msg.tag.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) }],
+    });
+    const max = Math.max(1, this.cfg.maxAttempts ?? 3);
+    const sleep = this.cfg.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    let last: { reason: string; waitMs: number } = { reason: "not sent", waitMs: 0 };
+    for (let attempt = 1; attempt <= max; attempt++) {
+      if (attempt > 1) await sleep(last.waitMs);
+      try {
+        const res = await this.fetchFn(`${this.cfg.baseUrl ?? "https://api.resend.com"}/emails`, {
+          method: "POST",
+          headers: { ...this.headers(), "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+          body,
+          signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 10_000),
+        });
+        if (res.ok) {
+          const json = (await res.json().catch(() => ({}))) as { id?: unknown };
+          return { status: "sent", id: typeof json.id === "string" ? json.id : "unknown", attempts: attempt };
+        }
+        const retryAfter = Number(res.headers.get("retry-after"));
         const type = await resendErrorType(res); // only Resend's error type, never the request or the key
-        return { status: "failed", reason: `Resend returned ${res.status}${type ? ` (${type})` : ""}` };
+        const reason = `Resend returned ${res.status}${type ? ` (${type})` : ""}`;
+        if (!TEMPORARY(res.status, type)) return { status: "failed", reason, attempts: attempt };
+        last = { reason, waitMs: Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, MAX_WAIT_MS) : 1000 * attempt };
+      } catch (err) {
+        last = { reason: err instanceof Error && err.name === "TimeoutError" ? "timeout" : "network error", waitMs: 1000 * attempt };
       }
-      const body = (await res.json().catch(() => ({}))) as { id?: unknown };
-      return { status: "sent", id: typeof body.id === "string" ? body.id : "unknown" };
-    } catch (err) {
-      return { status: "failed", reason: err instanceof Error && err.name === "TimeoutError" ? "timeout" : "network error" };
     }
+    return { status: "failed", reason: last.reason, attempts: max };
   }
 }
 

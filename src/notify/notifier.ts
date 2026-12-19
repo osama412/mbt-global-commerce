@@ -20,6 +20,21 @@ export interface NotifierDeps {
   /** Batch window for approval notifications. */
   batchMs?: number;
   log?: (line: string) => void;
+  /**
+   * Called once per email with its outcome (never its content), so every send can be recorded
+   * where the owner can see it. The runtime writes it to the audit log (Activity page).
+   */
+  onDelivery?: (d: DeliveryRecord) => void | Promise<void>;
+}
+
+/** The outcome of one email, safe to store: a label, the provider's answer and message id, never addresses or content. */
+export interface DeliveryRecord {
+  tag: string;
+  status: SendResult["status"];
+  provider: "resend" | "log";
+  providerId?: string;
+  reason?: string;
+  attempts?: number;
 }
 
 const BRAND = "MBT Global Commerce";
@@ -74,14 +89,28 @@ export class Notifier {
   }
 
   private async deliver(msg: Parameters<Mailer["send"]>[0]): Promise<SendResult> {
+    let r: SendResult;
     try {
-      const r = await this.deps.mailer.send(msg);
-      if (r.status === "failed") (this.deps.log ?? console.warn)(`Email "${msg.tag}" not delivered: ${r.reason}`);
-      return r;
+      r = await this.deps.mailer.send(msg);
     } catch {
-      (this.deps.log ?? console.warn)(`Email "${msg.tag}" not delivered: unexpected error`);
-      return { status: "failed", reason: "unexpected error" };
+      r = { status: "failed", reason: "unexpected error" };
     }
+    const log = this.deps.log ?? console.warn;
+    const tries = "attempts" in r && r.attempts && r.attempts > 1 ? ` after ${r.attempts} attempts` : "";
+    if (r.status === "failed") log(`Email "${msg.tag}" not delivered${tries}: ${r.reason}`);
+    else if (r.status === "sent") (this.deps.log ?? console.log)(`Email "${msg.tag}" accepted by Resend${tries} (id ${r.id})`);
+    else log(`Email "${msg.tag}" not sent: email is not configured (RESEND_API_KEY)`);
+    await this.record(msg.tag, r);
+    return r;
+  }
+
+  private async record(tag: string, r: SendResult) {
+    if (!this.deps.onDelivery) return;
+    const d: DeliveryRecord = { tag, status: r.status, provider: this.deps.mailer.kind };
+    if (r.status === "sent") d.providerId = r.id;
+    if (r.status === "failed") d.reason = r.reason;
+    if (r.status !== "logged" && r.attempts) d.attempts = r.attempts;
+    try { await this.deps.onDelivery(d); } catch { (this.deps.log ?? console.warn)(`Email "${tag}": could not record the outcome`); }
   }
 
   // ---------------------------------------------------------------- approvals (batched)

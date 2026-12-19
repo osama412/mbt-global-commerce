@@ -75,6 +75,9 @@ function describeEvent(e: AuditEvent, who: string): string | null {
     "auth.session_revoked": "signed out another device",
     "auth.sessions_revoked": "signed out all other devices",
     "user.owner_bootstrapped": "owner account created",
+    "email.sent": `email "${e.target}" accepted by Resend`,
+    "email.failed": `email "${e.target}" NOT delivered (${typeof e.details.reason === "string" ? e.details.reason : "unknown reason"})`,
+    "email.not_configured": `email "${e.target}" not sent: email is not configured`,
   } as Record<string, string>)[e.action];
   return text ? `${when(e.at)} ${text} (${who})` : null;
 }
@@ -92,7 +95,7 @@ export function ownerStatusReport(users: UserRecord[], events: AuditEvent[], now
   }
   const byId = new Map(users.map((u) => [u.id, u]));
   const recent = events
-    .filter((e) => e.action.startsWith("auth.") || e.action === "user.owner_bootstrapped")
+    .filter((e) => e.action.startsWith("auth.") || e.action.startsWith("email.") || e.action === "user.owner_bootstrapped")
     .map((e) => describeEvent(e, e.actorId === "anonymous" ? "unknown email" : (byId.get(e.actorId)?.role ?? e.actorId)))
     .filter((l): l is string => !!l)
     .slice(0, maxEvents);

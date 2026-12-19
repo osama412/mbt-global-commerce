@@ -174,6 +174,8 @@ export interface AuthDeps {
   ownerEmail?: string | undefined;
   /** Private diagnostics (server log only): why a sign-in was refused. The browser still gets a generic answer. */
   onSignInRefused?: (r: SignInRefusal) => void;
+  /** Where a failure to prepare a security email is reported (default: server log). */
+  onNotifyError?: (line: string) => void;
 }
 
 export interface SessionContext {
@@ -289,7 +291,12 @@ export class AuthService {
   /** Fire-and-forget: security emails never block or fail the request. */
   private notify(fn: (n: AuthNotifications) => Promise<unknown>) {
     if (!this.deps.notify) return;
-    try { void fn(this.deps.notify).catch(() => undefined); } catch { /* ignore */ }
+    // Never blocks or fails the action, but a failure is always reported (server log), never hidden.
+    const report = (err: unknown) => {
+      try { (this.deps.onNotifyError ?? ((m: string) => console.warn(m)))(`Security email could not be prepared: ${err instanceof Error ? err.name : "unknown error"}`); }
+      catch { /* reporting must not throw */ }
+    };
+    try { void fn(this.deps.notify).catch(report); } catch (err) { report(err); }
   }
 
   private async checkTotp(user: UserRecord, code: string): Promise<boolean> {
