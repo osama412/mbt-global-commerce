@@ -3,6 +3,11 @@ import type { EmergencyStop } from "../core/ops.js";
 
 export type Schedule = { everyMinutes: number } | { dailyAtUtc: string };
 
+/** Thrown by a job that deliberately did nothing (e.g. email not configured): recorded as "skipped", not "succeeded". */
+export class JobSkipped extends Error {
+  constructor(message: string) { super(message); this.name = "JobSkipped"; }
+}
+
 export interface JobSpec {
   name: string;
   /** Shown in the dashboard. */
@@ -74,10 +79,13 @@ export class Scheduler {
           status = "skipped"; detail = "Emergency stop is on.";
         } else {
           try { detail = (await job.run()).slice(0, 2000); status = "succeeded"; }
-          catch (err) { status = "failed"; detail = err instanceof Error ? err.message.slice(0, 500) : "Job failed"; }
+          catch (err) {
+            status = err instanceof JobSkipped ? "skipped" : "failed";
+            detail = err instanceof Error ? err.message.slice(0, 500) : "Job failed";
+          }
         }
         await this.deps.ops.finishJob(id, status, detail, this.now().toISOString());
-        this.deps.log?.(`[scheduler] ${job.name} ${slot}: ${status}`);
+        this.deps.log?.(`[scheduler] ${job.name} ${slot}: ${status}${status === "succeeded" ? "" : ` (${detail})`}`);
         results.push({ job: job.name, slot, status, detail });
       }
     } finally {

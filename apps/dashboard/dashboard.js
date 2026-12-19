@@ -527,7 +527,7 @@
           }
           if (int.dataset.int === "daily-summary") {
             const r = await api("/api/notifications/daily-summary", { method: "POST" });
-            alert(r.result === "sent" ? "Summary sent." : `Summary not emailed (${r.result}). Check the email setup.`);
+            alert(r.result === "sent" ? "Summary accepted for delivery." : "Summary not emailed: email is not configured on this server.");
           }
         } finally { int.disabled = false; }
         return;

@@ -12,8 +12,8 @@ try {
   const rt = buildRuntime(db, process.env);
   const summary = await buildDailySummary(rt.repos, rt.approvals, rt.llm, new Date());
   const r = await rt.notifier.dailySummary(summary);
-  console.log(`Daily summary for ${summary.date}: ${r.status}`);
-  if (r.status === "failed") process.exitCode = 1;
+  console.log(`Daily summary for ${summary.date}: ${r.status === "sent" ? "accepted by Resend" : r.status === "failed" ? `NOT delivered (${r.reason})` : "not sent, email is not configured"}`);
+  if (r.status !== "sent") process.exitCode = 1;
 } finally {
   await db.close();
 }

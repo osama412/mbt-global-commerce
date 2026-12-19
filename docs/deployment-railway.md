@@ -250,6 +250,10 @@ messages a customer.
 | Daily summary email | 07:00 | No |
 | Encrypted backup by email | 03:00, with `BACKUP_PASSPHRASE` and Resend set | No |
 
+The Activity page records each run as **succeeded**, **failed** or **skipped**. An email job only succeeds when Resend
+accepted the email (after up to three attempts); a refused email is recorded as failed with Resend's reason, and no
+email set up is recorded as skipped. The next delivered daily summary lists any earlier days that were not delivered.
+
 **Emergency stop.** The red button in the menu or on the Activity page pauses:
 - Claude;
 - every scheduled job;
