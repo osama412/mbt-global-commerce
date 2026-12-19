@@ -33,11 +33,20 @@ export interface Runtime {
 const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
 /** Wire repositories and services for a database. Shared by the server and the CLI scripts. */
-export function buildRuntime(db: Db, env: NodeJS.ProcessEnv, now: () => Date = () => new Date()): Runtime {
+export function buildRuntime(db: Db, env: NodeJS.ProcessEnv, now: () => Date = () => new Date(), overrides: { mailer?: Mailer } = {}): Runtime {
   const repos = postgresRepositories(db);
   const audit = new AuditLog(repos.audit, now);
-  const mailer = mailerFromEnv(env);
-  const notifier = new Notifier({ mailer, users: repos.users, publicOrigin: env.PUBLIC_ORIGIN || undefined, alertEmails: list(env.ALERT_EMAILS) });
+  const mailer = overrides.mailer ?? mailerFromEnv(env);
+  const notifier = new Notifier({
+    mailer, users: repos.users, publicOrigin: env.PUBLIC_ORIGIN || undefined, alertEmails: list(env.ALERT_EMAILS),
+    // Every email's outcome goes into the audit log (Activity page): label, Resend's answer and id, never content.
+    onDelivery: async (d) => {
+      const action = d.status === "sent" ? "email.sent" : d.status === "failed" ? "email.failed" : "email.not_configured";
+      await audit.record("system", action, d.tag, {
+        provider: d.provider, ...(d.providerId ? { providerId: d.providerId } : {}), ...(d.reason ? { reason: d.reason } : {}), ...(d.attempts ? { attempts: d.attempts } : {}),
+      });
+    },
+  });
   const emergencyStop = new EmergencyStop({
     repo: repos.ops, audit, now,
     onChange: (s) => {

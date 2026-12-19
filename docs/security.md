@@ -77,6 +77,18 @@ Lockouts, password changes, completed owner setup, emergency stop changes and AI
 
 These emails never contain codes, secrets or session references. Email failures never block sign-in.
 
+### Checking that an email went out
+Every email attempt leaves a record, without the address or the content:
+- Activity shows "Email sent", "Email not delivered" or "Email not sent: email is not configured", with the
+  email's category (for example `security_recovery_codes_generated`) and Resend's message id when there is one.
+- The Railway log has one line per email: `Email "<category>" accepted by Resend (id ...)`,
+  `Email "<category>" not delivered after N attempts: <reason>` or `... not sent: email is not configured`.
+- Resend's busy (429), server (5xx), timeout and network failures are retried up to 3 times with the same
+  idempotency key, so a retry never sends a duplicate. Other refusals (for example 401, 403, 422) are not retried.
+
+To trace a missing email, find its category in Activity, then match the message id in Resend's Emails list,
+or the time in Resend's API Logs if it was not delivered.
+
 ## Webhooks
 `POST /webhooks/shopify` is outside `/api` (no cookies). Each delivery must carry a valid
 `X-Shopify-Hmac-SHA256` over the raw body (timing-safe comparison) and come from the configured shop;
