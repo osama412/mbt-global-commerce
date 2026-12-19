@@ -1,3 +1,4 @@
+import type { ConnectionOptions } from "node:tls";
 import pg from "pg";
 
 /**
@@ -31,12 +32,12 @@ const types = {
   },
 };
 
-export function postgresDb(connectionString: string, opts: { max?: number; ssl?: boolean } = {}): Db {
+export function postgresDb(connectionString: string, opts: { max?: number; ssl?: boolean | ConnectionOptions } = {}): Db {
   const pool = new pg.Pool({
     connectionString,
     max: opts.max ?? 10,
     types: types as never,
-    ...(opts.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
+    ...(opts.ssl === true ? { ssl: { rejectUnauthorized: true } } : typeof opts.ssl === "object" ? { ssl: opts.ssl } : {}),
     statement_timeout: 15_000,
     idleTimeoutMillis: 30_000,
   });
