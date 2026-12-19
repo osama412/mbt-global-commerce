@@ -79,12 +79,18 @@ These emails never contain codes, secrets or session references. Email failures 
 
 ### Checking that an email went out
 Every email attempt leaves a record, without the address or the content:
-- Activity shows "Email sent", "Email not delivered" or "Email not sent: email is not configured", with the
-  email's category (for example `security_recovery_codes_generated`) and Resend's message id when there is one.
+- Activity lists each one as System, `email.sent`, `email.failed` or `email.not_configured`, with the email's
+  category (for example `security_recovery_codes_generated`). The full audit record (`/api/audit`) adds
+  Resend's message id, the reason for a failure and the number of attempts.
 - The Railway log has one line per email: `Email "<category>" accepted by Resend (id ...)`,
   `Email "<category>" not delivered after N attempts: <reason>` or `... not sent: email is not configured`.
-- Resend's busy (429), server (5xx), timeout and network failures are retried up to 3 times with the same
-  idempotency key, so a retry never sends a duplicate. Other refusals (for example 401, 403, 422) are not retried.
+- Temporary failures are retried up to 3 times with the same `Idempotency-Key`, Resend's mechanism for safe
+  retries, so a retry never sends a duplicate: server errors (5xx), the per-second rate limit (429), timeouts,
+  network errors, and an earlier attempt still being processed (409 `concurrent_idempotent_requests`).
+  Other refusals (401, 403, 422, a daily or monthly quota) are not retried.
+
+"Accepted by Resend" means Resend took the email for sending. Whether it reached the inbox (delivered,
+bounced, marked as spam) is shown only in Resend's Emails list, under the same message id.
 
 To trace a missing email, find its category in Activity, then match the message id in Resend's Emails list,
 or the time in Resend's API Logs if it was not delivered.

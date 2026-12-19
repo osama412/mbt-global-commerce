@@ -215,6 +215,24 @@ describe("security emails through the production wiring", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("a daily or monthly quota refusal is not retried, since a retry cannot fix it", async () => {
+    const { sent, mailer } = fakeResend([{ status: 429, name: "daily_quota_exceeded" }]);
+    const r = await mailer.send({ to: [OWNER], subject: "s", text: "t", tag: "x" });
+    expect(r).toEqual({ status: "failed", reason: "Resend returned 429 (daily_quota_exceeded)", attempts: 1 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("while an earlier attempt is still being processed (409), it waits and retries with the same key", async () => {
+    const { sent, waits, mailer } = fakeResend([{ status: 409, name: "concurrent_idempotent_requests" }]);
+    const r = await mailer.send({ to: [OWNER], subject: "s", text: "t", tag: "x" });
+    expect(r).toEqual({ status: "sent", id: "msg_2", attempts: 2 });
+    expect(waits).toEqual([1000]);
+    expect(sent[0]!.headers["Idempotency-Key"]).toBe(sent[1]!.headers["Idempotency-Key"]);
+    // A different 409 (the key was reused for another email) is a bug, not a delay: never retried.
+    const other = fakeResend([{ status: 409, name: "invalid_idempotent_request" }]);
+    expect(await other.mailer.send({ to: [OWNER], subject: "s", text: "t", tag: "x" })).toMatchObject({ status: "failed", attempts: 1 });
+  });
+
   it("a timeout or network error is retried", async () => {
     let n = 0;
     const mailer = new ResendMailer({ apiKey: KEY, from: FROM, sleep: async () => undefined, fetch: (async () => {

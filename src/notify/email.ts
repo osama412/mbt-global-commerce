@@ -44,8 +44,15 @@ export interface ResendConfig {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Resend answers 429 when more than its per-second limit arrives, and 5xx when it has a problem: both pass. */
-const TEMPORARY = (status: number) => status === 429 || status >= 500;
+/**
+ * Worth retrying (same Idempotency-Key, so never a duplicate): 5xx (Resend had a problem), 429 for the
+ * per-second rate limit (but not a daily or monthly quota, which a retry cannot fix), and 409
+ * concurrent_idempotent_requests (an earlier attempt is still being processed; the retry gets its result).
+ */
+const TEMPORARY = (status: number, type: string) =>
+  status >= 500 ||
+  (status === 429 && !/quota_exceeded/.test(type)) ||
+  (status === 409 && type.startsWith("concurrent_idempotent_requests"));
 const MAX_WAIT_MS = 10_000;
 
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -192,7 +199,7 @@ export class ResendMailer implements Mailer {
         const retryAfter = Number(res.headers.get("retry-after"));
         const type = await resendErrorType(res); // only Resend's error type, never the request or the key
         const reason = `Resend returned ${res.status}${type ? ` (${type})` : ""}`;
-        if (!TEMPORARY(res.status)) return { status: "failed", reason, attempts: attempt };
+        if (!TEMPORARY(res.status, type)) return { status: "failed", reason, attempts: attempt };
         last = { reason, waitMs: Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, MAX_WAIT_MS) : 1000 * attempt };
       } catch (err) {
         last = { reason: err instanceof Error && err.name === "TimeoutError" ? "timeout" : "network error", waitMs: 1000 * attempt };
