@@ -403,8 +403,12 @@ export function createApp(deps: AppDeps) {
     return c.json(await deps.auth.confirmMfaReplacement(sessionCtx(c), b.pending, b.code));
   });
   app.get("/api/me/recovery-codes", async (c) => c.json(await deps.auth.recoveryCodeStatus(sessionCtx(c))));
+  // `replaces`: when the set being replaced was created (from GET above), or null for none. Required, so two
+  // overlapping requests cannot both succeed: the second one is refused with 409 and changes nothing.
+  const RecoveryCodesRequest = z.object({ replaces: z.string().datetime({ offset: true }).nullable() });
   app.post("/api/me/recovery-codes", limit("sensitive"), recentAuth, async (c) => {
-    const r = await deps.auth.generateRecoveryCodes(sessionCtx(c));
+    const { replaces } = await json(c, RecoveryCodesRequest);
+    const r = await deps.auth.generateRecoveryCodes(sessionCtx(c), replaces);
     return c.json({ codes: r.codes, createdAt: r.createdAt, previousRevoked: r.previousRevoked }, 201);
   });
   app.get("/api/me/sessions", async (c) => c.json({ items: await deps.auth.listSessions(sessionCtx(c)) }));

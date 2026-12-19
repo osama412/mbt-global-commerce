@@ -161,7 +161,8 @@ describe.each(backends)("repositories (%s)", (_name, fresh) => {
     const v = await users.create({ email: "v@example.com", displayName: "V", role: "manager" });
     const h = (c: string) => c.repeat(64);
     expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 0, total: 0, createdAt: null });
-    expect(await recoveryCodes.replaceForUser(u.id, ["a", "b", "c"].map(h), "2026-12-14T10:00:00.000Z")).toBe(0);
+    expect(await recoveryCodes.replaceForUser(u.id, ["a", "b", "c"].map(h), "2026-12-14T10:00:00.000Z", null))
+      .toEqual({ ok: true, previousRevoked: 0, createdAt: "2026-12-14T10:00:00.000Z" });
     expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 3, total: 3, createdAt: "2026-12-14T10:00:00.000Z" });
     expect(await recoveryCodes.consume(u.id, h("a"), "2026-12-14T10:05:00.000Z")).toBe(true);
     expect(await recoveryCodes.consume(u.id, h("a"), "2026-12-14T10:06:00.000Z")).toBe(false); // single use
@@ -170,19 +171,42 @@ describe.each(backends)("repositories (%s)", (_name, fresh) => {
     expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 2, total: 3, createdAt: "2026-12-14T10:00:00.000Z" });
 
     // Regenerating revokes the two unused codes; the old codes stop working, the new set is current.
-    expect(await recoveryCodes.replaceForUser(u.id, ["7", "d", "e"].map(h), "2026-12-14T11:00:00.000Z")).toBe(2);
+    expect(await recoveryCodes.replaceForUser(u.id, ["7", "d", "e"].map(h), "2026-12-14T11:00:00.000Z", "2026-12-14T10:00:00.000Z"))
+      .toEqual({ ok: true, previousRevoked: 2, createdAt: "2026-12-14T11:00:00.000Z" });
     expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 3, total: 3, createdAt: "2026-12-14T11:00:00.000Z" });
     expect(await recoveryCodes.consume(u.id, h("c"), "2026-12-14T11:01:00.000Z")).toBe(false);
     expect(await recoveryCodes.consume(u.id, h("b"), "2026-12-14T11:01:00.000Z")).toBe(false); // revoked with the old set
     expect(await recoveryCodes.consume(u.id, h("7"), "2026-12-14T11:01:00.000Z")).toBe(true);
-    await expect(recoveryCodes.replaceForUser(u.id, [h("8"), h("8")], "2026-12-14T12:00:00.000Z")).rejects.toThrow(/duplicate/);
-    await expect(recoveryCodes.replaceForUser(u.id, [h("9"), h("a")], "2026-12-14T12:00:00.000Z")).rejects.toThrow(/duplicate/); // never reissue an old code
+    const current = "2026-12-14T11:00:00.000Z";
+    await expect(recoveryCodes.replaceForUser(u.id, [h("8"), h("8")], "2026-12-14T12:00:00.000Z", current)).rejects.toThrow(/duplicate/);
+    await expect(recoveryCodes.replaceForUser(u.id, [h("9"), h("a")], "2026-12-14T12:00:00.000Z", current)).rejects.toThrow(/duplicate/); // never reissue an old code
     expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 2, total: 3, createdAt: "2026-12-14T11:00:00.000Z" }); // failed replace changed nothing
+
+    // A request that saw an older set (or none) is refused and changes nothing: a later request already replaced it.
+    expect(await recoveryCodes.replaceForUser(u.id, ["f"].map(h), "2026-12-14T12:30:00.000Z", "2026-12-14T10:00:00.000Z")).toEqual({ ok: false, current });
+    expect(await recoveryCodes.replaceForUser(u.id, ["f"].map(h), "2026-12-14T12:30:00.000Z", null)).toEqual({ ok: false, current });
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 2, total: 3, createdAt: current });
+    expect(await recoveryCodes.consume(u.id, h("f"), "2026-12-14T12:31:00.000Z")).toBe(false);
 
     expect(await recoveryCodes.revokeAllForUser(u.id, "2026-12-14T13:00:00.000Z")).toBe(2);
     expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 0, total: 0, createdAt: null });
     expect(await recoveryCodes.consume(u.id, h("d"), "2026-12-14T13:01:00.000Z")).toBe(false);
     expect(await recoveryCodes.status("not-a-uuid")).toEqual({ remaining: 0, total: 0, createdAt: null });
+  });
+
+  it("recovery codes: a clock that reads earlier than the latest set never dates a revocation or a use before a set", async () => {
+    const { users, recoveryCodes } = await fresh();
+    const u = await users.create({ email: "c@example.com", displayName: "C", role: "owner" });
+    const h = (c: string) => c.repeat(64);
+    const t2 = "2026-12-14T10:00:00.002Z", t1 = "2026-12-14T10:00:00.001Z";
+    await recoveryCodes.replaceForUser(u.id, ["a", "b"].map(h), t2, null);
+    // The next request read its time just before the first one: the new set is dated with the latest time instead.
+    expect(await recoveryCodes.replaceForUser(u.id, ["c", "d"].map(h), t1, t2)).toEqual({ ok: true, previousRevoked: 2, createdAt: t2 });
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 2, total: 2, createdAt: t2 });
+    expect(await recoveryCodes.consume(u.id, h("c"), t1)).toBe(true); // a use is never dated before its set
+    expect(await recoveryCodes.consume(u.id, h("a"), t2)).toBe(false); // the old set is revoked
+    expect(await recoveryCodes.revokeAllForUser(u.id, t1)).toBe(1); // nor is a revocation
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 0, total: 0, createdAt: null });
   });
 
   it("rate-limit counters are per key and per window", async () => {

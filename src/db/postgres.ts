@@ -8,8 +8,9 @@ import type {
   ApiTokenRecord, ApiTokenRepository, ApprovalPatch, ApprovalRepository, AuditRepository, CommerceRepository,
   NewUser, ProductFilter, RateLimitRepository, Repositories, SessionRecord, SessionRepository, UserPatch, UserRecord, UserRepository,
   AiRunRecord, AiUsageRepository, AiUsageTotals, OneTimePurpose, OneTimeTokenRecord, OneTimeTokenRepository, WebhookRepository,
-  EmergencyStopState, JobRunRecord, JobStatus, OpsRepository, RecoveryCodeRepository, RecoveryCodeStatus,
+  EmergencyStopState, JobRunRecord, JobStatus, OpsRepository, RecoveryCodeRepository, RecoveryCodeStatus, ReplaceRecoveryCodesResult,
 } from "./repositories.js";
+import { laterOf, sameInstant } from "./repositories.js";
 import type { Db, Queryable } from "./sql.js";
 
 type Row = Record<string, unknown>;
@@ -492,24 +493,34 @@ export class PostgresSessions implements SessionRepository {
 
 export class PostgresRecoveryCodes implements RecoveryCodeRepository {
   constructor(private readonly db: Db) {}
-  async replaceForUser(userId: string, codeHashes: string[], at: string) {
+  async replaceForUser(userId: string, codeHashes: string[], at: string, expectedCurrent: string | null): Promise<ReplaceRecoveryCodesResult> {
     return this.db.transaction(async (tx) => {
-      // Lock the user's row so two concurrent regenerations cannot both leave a live set.
+      // Lock the user's row: requests for the same user run one at a time from here, and each one
+      // reads the current set only after every earlier request has committed.
       await tx.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      const [s] = await tx.query<Row>(
+        `SELECT max(created_at) FILTER (WHERE revoked_at IS NULL) AS current, max(created_at) AS latest
+           FROM recovery_codes WHERE user_id = $1`,
+        [userId],
+      );
+      const current = s?.current == null ? null : iso(s.current);
+      if (!sameInstant(current, expectedCurrent)) return { ok: false, current };
+      // Never date the new set (and so the revocation) before an existing set, even if the clock is behind.
+      const createdAt = laterOf(at, s?.latest == null ? null : iso(s.latest));
       const revoked = await tx.query(
         "UPDATE recovery_codes SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL RETURNING used_at",
-        [userId, at],
+        [userId, createdAt],
       );
       for (const h of codeHashes) {
-        await tx.query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, $3)", [userId, h, at]);
+        await tx.query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, $3)", [userId, h, createdAt]);
       }
-      return revoked.filter((r) => r.used_at == null).length;
+      return { ok: true, previousRevoked: revoked.filter((r) => r.used_at == null).length, createdAt };
     });
   }
   async consume(userId: string, codeHash: string, at: string) {
     if (!UUID.test(userId)) return false;
     const rows = await this.db.query(
-      "UPDATE recovery_codes SET used_at = $3 WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL AND revoked_at IS NULL RETURNING id",
+      "UPDATE recovery_codes SET used_at = GREATEST($3::timestamptz, created_at) WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL AND revoked_at IS NULL RETURNING id",
       [userId, codeHash, at],
     );
     return rows.length === 1;
@@ -529,7 +540,7 @@ export class PostgresRecoveryCodes implements RecoveryCodeRepository {
   async revokeAllForUser(userId: string, at: string) {
     if (!UUID.test(userId)) return 0;
     const rows = await this.db.query(
-      "UPDATE recovery_codes SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL RETURNING used_at",
+      "UPDATE recovery_codes SET revoked_at = GREATEST($2::timestamptz, created_at) WHERE user_id = $1 AND revoked_at IS NULL RETURNING used_at",
       [userId, at],
     );
     return rows.filter((r) => r.used_at == null).length;

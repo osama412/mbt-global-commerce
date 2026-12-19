@@ -447,9 +447,19 @@
       }
       if (sec?.dataset.sec === "replace-cancel") { $("#mfaArea").innerHTML = `<p class="note">Cancelled. Your current authenticator is unchanged.</p>`; return; }
       if (sec?.dataset.sec === "codes") {
-        const status = await api("/api/me/recovery-codes");
-        if (status.total > 0 && !confirm("Create a new set of recovery codes? Every code from the current set stops working immediately.")) return;
-        const r = await api("/api/me/recovery-codes", { method: "POST" });
+        // One request at a time: a double tap, or a tap while the first request is still running, does nothing.
+        if (codesInFlight) return;
+        codesInFlight = true; sec.disabled = true;
+        let r;
+        try {
+          const status = await api("/api/me/recovery-codes");
+          if (status.total > 0 && !confirm("Create a new set of recovery codes? Every code from the current set stops working immediately.")) return;
+          // Say which set this replaces: if another device or tab changed it meanwhile, the server refuses (409).
+          r = await api("/api/me/recovery-codes", { method: "POST", body: JSON.stringify({ replaces: status.createdAt }) });
+        } catch (err) {
+          if (err.status === 409 && err.body?.error === "recovery_codes_changed") { await route(); refreshSecurityNotice(); alert(err.message); return; }
+          throw err;
+        } finally { codesInFlight = false; sec.disabled = false; }
         await route(); refreshSecurityNotice();
         $("#recoveryArea").innerHTML = `<div class="stack"><p class="alert">Save these codes now: they are shown only once. Store them in a password manager or print them, away from your phone. Each code works once.</p>
           <ul class="recovery-codes" aria-label="Recovery codes">${r.codes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
@@ -686,6 +696,8 @@
     route(); refreshBadge(); refreshStop(); refreshSecurityNotice();
   }
   let recoveryNotice = null;
+  /** True while a "create recovery codes" request is running (see the handler: blocks double taps). */
+  let codesInFlight = false;
   /** A reminder above every page while the account has no (or few) recovery codes. */
   async function refreshSecurityNotice() {
     const n = $("#securityNotice");
