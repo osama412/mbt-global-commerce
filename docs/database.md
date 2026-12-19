@@ -130,7 +130,7 @@ erDiagram
 | Table | Purpose |
 |---|---|
 | `ops_flags` | The emergency stop: `active`, `reason`, who changed it and when (one row, key `emergency_stop`) |
-| `job_runs` | One row per scheduled job and time slot; `UNIQUE (job, slot)` makes each run happen once; status, start/finish, detail |
+| `job_runs` | One row per scheduled job and time slot; `UNIQUE (job, slot)` makes each run happen once; status, start/finish, detail, and `attempts` (1–10, migration 006) for automatic retries of jobs that are safe to repeat |
 | `ai_runs` (extended) | Status may also be `stopped` (call refused during an emergency stop) |
 
 ## Account security (migration 005)

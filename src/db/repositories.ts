@@ -264,6 +264,8 @@ export interface JobRunRecord {
   startedAt: string;
   finishedAt: string | null;
   detail: string | null;
+  /** 1 for the first run of a slot; higher after automatic retries. */
+  attempts: number;
 }
 
 /** Emergency stop and scheduled-job bookkeeping. */
@@ -272,8 +274,19 @@ export interface OpsRepository {
   setStop(s: { active: boolean; reason: string | null; changedBy: string; changedAt: string }): Promise<void>;
   /** Start a job run for a slot. Returns null if that slot was already claimed (exactly-once per slot). */
   claimJob(job: string, slot: string, at: string): Promise<string | null>;
-  finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string): Promise<void>;
+  /**
+   * Record a run's outcome. With `attempt`, only while that attempt is still the running one: a run that was
+   * meanwhile marked interrupted (and perhaps retried) cannot overwrite the newer record. True if recorded.
+   */
+  finishJob(id: string, status: Exclude<JobStatus, "running">, detail: string | null, at: string, attempt?: number): Promise<boolean>;
   recentJobs(limit: number): Promise<JobRunRecord[]>;
+  /** Mark this job's runs still 'running' since before `staleBefore` as failed (interrupted). Returns them. */
+  failStaleJobs(job: string, staleBefore: string, at: string, detail: string): Promise<{ slot: string; attempts: number }[]>;
+  /**
+   * Atomically take a failed slot for another attempt, if it has had fewer than `maxAttempts` and failed at or
+   * before `failedBefore`. Exactly one caller wins; null for everyone else.
+   */
+  retryJob(job: string, slot: string, at: string, opts: { failedBefore: string; maxAttempts: number }): Promise<{ id: string; attempt: number } | null>;
 }
 
 export interface Repositories {

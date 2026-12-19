@@ -169,6 +169,16 @@ describe("emergency stop and scheduled jobs (migration 004)", () => {
   });
 });
 
+describe("scheduled-job recovery (migration 006)", () => {
+  it("counts attempts per slot, starting at 1, bounded", async () => {
+    await db.exec("INSERT INTO job_runs (job, slot, status, started_at) VALUES ('daily-summary', 'daily:2026-12-20', 'running', now())");
+    const [r] = await db.query<{ attempts: number }>("SELECT attempts FROM job_runs WHERE slot = 'daily:2026-12-20'");
+    expect(r!.attempts).toBe(1);
+    await expect(db.exec("UPDATE job_runs SET attempts = 0 WHERE slot = 'daily:2026-12-20'")).rejects.toThrow(/check constraint/);
+    await expect(db.exec("UPDATE job_runs SET attempts = 11 WHERE slot = 'daily:2026-12-20'")).rejects.toThrow(/check constraint/);
+  });
+});
+
 describe("recovery codes (migration 005)", () => {
   it("stores only well-formed hashes, once per user, with ordered timestamps", async () => {
     const [u] = await db.query<{ id: string }>("INSERT INTO users (display_name, role, email) VALUES ('R', 'owner', 'r5@example.com') RETURNING id");

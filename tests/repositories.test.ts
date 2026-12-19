@@ -281,6 +281,33 @@ describe.each(backends)("repositories (%s)", (_name, fresh) => {
     expect(await ops.claimJob("j", "daily:2", "2026-12-15T06:00:00.000Z")).not.toBeNull();
     const recent = await ops.recentJobs(10);
     expect(recent.map((r) => r.slot)).toEqual(["daily:2", "daily:1"]);
-    expect(recent[1]).toMatchObject({ job: "j", status: "succeeded", detail: "ok", finishedAt: "2026-12-14T06:01:00.000Z" });
+    expect(recent[1]).toMatchObject({ job: "j", status: "succeeded", detail: "ok", finishedAt: "2026-12-14T06:01:00.000Z", attempts: 1 });
+  });
+
+  it("interrupted runs are marked failed, retried by exactly one caller, and a late finish cannot overwrite a newer attempt", async () => {
+    const { ops } = await fresh();
+    const id = (await ops.claimJob("j", "daily:1", "2026-12-14T07:00:00.000Z"))!;
+    // Not stale yet: nothing changes.
+    expect(await ops.failStaleJobs("j", "2026-12-14T07:00:00.000Z", "2026-12-14T07:20:00.000Z", "Interrupted")).toEqual([]);
+    expect(await ops.failStaleJobs("j", "2026-12-14T07:10:00.000Z", "2026-12-14T07:40:00.000Z", "Interrupted")).toEqual([{ slot: "daily:1", attempts: 1 }]);
+    expect((await ops.recentJobs(1))[0]).toMatchObject({ status: "failed", detail: "Interrupted", finishedAt: "2026-12-14T07:40:00.000Z" });
+    // Too soon after the failure: not retried.
+    expect(await ops.retryJob("j", "daily:1", "2026-12-14T07:50:00.000Z", { failedBefore: "2026-12-14T07:20:00.000Z", maxAttempts: 3 })).toBeNull();
+    // Two callers at once: exactly one gets attempt 2.
+    const opts = { failedBefore: "2026-12-14T08:10:00.000Z", maxAttempts: 3 };
+    const [a, b] = await Promise.all([ops.retryJob("j", "daily:1", "2026-12-14T08:10:00.000Z", opts), ops.retryJob("j", "daily:1", "2026-12-14T08:10:00.000Z", opts)]);
+    expect([a, b].filter(Boolean)).toEqual([{ id, attempt: 2 }]);
+    expect((await ops.recentJobs(1))[0]).toMatchObject({ status: "running", attempts: 2, finishedAt: null, detail: null, startedAt: "2026-12-14T08:10:00.000Z" });
+    // The interrupted first attempt finishing late cannot overwrite attempt 2.
+    expect(await ops.finishJob(id, "succeeded", "late", "2026-12-14T08:11:00.000Z", 1)).toBe(false);
+    expect(await ops.finishJob(id, "failed", "again", "2026-12-14T08:12:00.000Z", 2)).toBe(true);
+    expect(await ops.retryJob("j", "daily:1", "2026-12-14T09:00:00.000Z", { failedBefore: "2026-12-14T09:00:00.000Z", maxAttempts: 3 })).toEqual({ id, attempt: 3 });
+    expect(await ops.finishJob(id, "failed", "third", "2026-12-14T09:01:00.000Z", 3)).toBe(true);
+    // Out of attempts.
+    expect(await ops.retryJob("j", "daily:1", "2026-12-14T10:00:00.000Z", { failedBefore: "2026-12-14T10:00:00.000Z", maxAttempts: 3 })).toBeNull();
+    // Succeeded and skipped runs are never retried.
+    const ok = (await ops.claimJob("j", "daily:2", "2026-12-15T07:00:00.000Z"))!;
+    await ops.finishJob(ok, "succeeded", "ok", "2026-12-15T07:01:00.000Z");
+    expect(await ops.retryJob("j", "daily:2", "2026-12-15T09:00:00.000Z", { failedBefore: "2026-12-15T09:00:00.000Z", maxAttempts: 3 })).toBeNull();
   });
 });

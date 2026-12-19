@@ -250,6 +250,12 @@ messages a customer.
 | Daily summary email | 07:00 | No |
 | Encrypted backup by email | 03:00, with `BACKUP_PASSPHRASE` and Resend set | No |
 
+**If a job is interrupted or fails.** A run still marked running after 30 minutes (for example, because a deploy
+restarted the server) is recorded as failed, "Interrupted". The daily summary and the nightly backup only send an
+owner email, so they are tried again 30 minutes after a failure, up to 3 attempts in all, by one server only.
+Jobs that use Claude, spend money or could touch a marketplace are **never** retried automatically. When a daily job
+fails for the last time, the owners get an email. Retries never run during an emergency stop.
+
 **Emergency stop.** The red button in the menu or on the Activity page pauses:
 - Claude;
 - every scheduled job;
