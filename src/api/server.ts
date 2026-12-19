@@ -1,5 +1,6 @@
 import { emailStartupReport } from "../notify/email.js";
 import { ownerStatusReport } from "../auth/diagnostics.js";
+import { mfaKeyReport } from "../auth/service.js";
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import type { Context } from "hono";
@@ -54,6 +55,11 @@ else if (setup) console.log("Owner setup is open: use your OWNER_SETUP_TOKEN on 
 else if (await rt.auth.setupNeeded()) console.warn("Owner setup is closed: set the OWNER_SETUP_TOKEN variable (see docs/deployment-railway.md).");
 else if (env.OWNER_SETUP_TOKEN) console.warn("An owner exists: delete the OWNER_SETUP_TOKEN variable, it is no longer needed.");
 if (!rt.auth.mfaAvailable) console.warn("MFA_ENCRYPTION_KEY is not set: two-step verification is unavailable (development only).");
+// Can this key open the stored two-step secrets? Read-only; logs roles and masked emails only, never a key or secret.
+void rt.auth.mfaKeyStatus().then(async (s) => {
+  for (const l of mfaKeyReport(s)) (s.mismatched.length ? console.error : console.log)(l);
+  if (s.mismatched.length) await rt.notifier.mfaKeyMismatch(s.mismatched.length, s.accounts);
+}).catch(() => console.warn("MFA key check could not run."));
 
 const shopify = new ShopifyAdapter(shopifyConfigFromEnv(env));
 

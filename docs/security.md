@@ -41,6 +41,11 @@ for the 6-digit code there (it is used up). The dashboard asks for it in place a
 
 ## Two-step verification (TOTP, RFC 6238)
 - Works with any authenticator app. The secret is encrypted at rest with AES-256-GCM, keyed by `MFA_ENCRYPTION_KEY`, which never goes in the database.
+- **Key check.** At start-up the server checks, read-only, that `MFA_ENCRYPTION_KEY` opens every stored two-step secret. If it
+  does not (for example after a restore with a different key), the deploy log names the affected roles with masked
+  emails and the owners get an email. Sign-in for those accounts is refused with a clear message (HTTP 503,
+  `mfa_unavailable`); it is not counted as a failed attempt, never locks the account, changes nothing and is recorded as
+  `auth.mfa_key_mismatch`. The fix is to restore the original key, never to reset two-step verification.
 - One step of clock drift is allowed. A code can't be used twice.
 - **Mandatory for owners and managers** (`mfaRequiredRoles`). Until they enrol, every API call except
   enrolment, sign-out and `/api/me` answers `403 mfa_enrollment_required`, and they can't turn it off for themselves.

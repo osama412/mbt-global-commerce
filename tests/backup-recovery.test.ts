@@ -142,11 +142,9 @@ describe("1-2. backup and full restore into a separate database", () => {
     const now = new Date(T0.getTime() + 3600_000);
     const otherKey = await makeAppOn(target, () => now, Buffer.alloc(32, 9));
     const r = await otherKey.raw("POST", "/api/auth/login", { body: { email: EMAILS.owner, password: PASSWORD, totp: totp(base32Decode(secret), now) } });
-    // The stored secret cannot be decrypted with another key, so sign-in is refused.
-    // Audit finding: today that refusal is an unhandled decryption error (500), not a clear 401.
-    // This test documents the current behaviour; a follow-up fix should turn it into a clear refusal.
-    expect(r.status).not.toBe(200);
-    expect(r.status).toBe(500);
+    // The stored secret cannot be decrypted with another key, so sign-in is refused clearly (F1), not with a 500.
+    expect(r.status).toBe(503);
+    expect((await r.json()).error).toBe("mfa_unavailable");
     expect(r.headers.get("set-cookie") ?? "").not.toMatch(/mbt_session=[^;]{20,}/);
     await source.close(); await target.close();
   });

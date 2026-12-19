@@ -224,6 +224,16 @@ export class Notifier {
     return this.deliver({ to: [user.email], subject: c.subject, tag, ...body });
   }
 
+  /** Start-up check found stored two-step secrets this server's key cannot open. No key, secret or address. */
+  async mfaKeyMismatch(mismatched: number, accounts: number): Promise<SendResult> {
+    const subject = "Action needed: two-step verification key does not match";
+    return this.toOwners("mfa_key_mismatch", subject, layout(subject, [
+      `The server started with an MFA_ENCRYPTION_KEY that cannot open the stored two-step verification secrets of ${mismatched} of ${accounts} account(s).`,
+      "Those accounts cannot sign in with their authenticator until the original key is put back in Railway's variables. Sign-in attempts are refused and are not counted as failures.",
+      "No data was changed. Do not reset two-step verification: restoring the original key fixes it.",
+    ]));
+  }
+
   // ---------------------------------------------------------------- AI spend & daily summary
 
   async aiBudgetAlert(s: { month: { spentMicroUsd: number; limitMicroUsd: number } }): Promise<SendResult> {
