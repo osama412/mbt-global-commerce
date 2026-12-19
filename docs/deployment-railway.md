@@ -154,6 +154,7 @@ prints a value.
 |---|---|
 | `COOKIE_SECURE` | Never `false` in production; the server refuses to start if it is |
 | `DATABASE_SSL` | Only for a database reached over the public internet. Railway's private network doesn't need it |
+| `DATABASE_SSL_CA`, `DATABASE_SSL_FINGERPRINT` | Not set on Railway. Used on your own computer for `npm run db:restore` into a remote database: the certificate saved by `npm run db:tls-info` and its SHA-256 fingerprint. See `docs/disaster-recovery.md` |
 | `PORT`, `HOST` | Railway sets `PORT`. `HOST` defaults to `0.0.0.0` in production |
 | `DEMO_DATA` | Development only. Production never loads demonstration data |
 

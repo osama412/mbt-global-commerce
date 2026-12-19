@@ -152,23 +152,38 @@ Wait for the deployment to show **Active**, then open `https://<new address>/hea
 
 This replaces the new, empty database with the backup's contents. It runs from your laptop.
 
-1. In Railway, open the **PostgreSQL** service, **Variables**, and copy `DATABASE_PUBLIC_URL`. It is a secret: do not paste it into chat.
+The connection from your laptop to Railway's database is always encrypted, and the database's certificate is
+checked. The restore command refuses to connect to another computer any other way.
+
+1. In Railway, open the **PostgreSQL** service, **Variables**, and copy `DATABASE_PUBLIC_URL`. It is a secret: do not paste it into chat. It looks like `postgresql://postgres:…@<host>.proxy.rlwy.net:<port>/railway`; note the `<host>` and `<port>` parts.
 2. Check once more that this is the **new** project's database, not the old one.
-3. In a new PowerShell window:
+3. Save and check the database's certificate. In PowerShell:
 
    ```powershell
    cd $HOME\mbt-global-commerce
-   git checkout <the same commit deployed in Step 3>
+   git checkout <the commit on the backup's Version line, or the one deployed in Step 3>
    npm ci
+   npm run db:tls-info -- --host <host> --port <port> --out "$HOME\railway-db.pem"
+   ```
+
+   This sends no user name or password; it only asks the server for its certificate. Note the **SHA-256** line.
+   Run the same command again from a different network (for example your phone's hotspot). If the SHA-256 lines
+   match, the certificate really is your database's. If they differ, stop and ask for help.
+4. Restore, in the same window:
+
+   ```powershell
    $env:DATABASE_URL = "<paste DATABASE_PUBLIC_URL>"
+   $env:DATABASE_SSL_CA = "$HOME\railway-db.pem"
+   $env:DATABASE_SSL_FINGERPRINT = "<the SHA-256 value from step 3>"
    $env:BACKUP_PASSPHRASE = Read-Host "Backup passphrase" -MaskInput
    npm run db:restore -- --file "$HOME\Downloads\<backup>.mbtbak" --yes-replace-all-data
    ```
 
-   It refuses to run if the database's migrations do not match the backup, or if the passphrase is wrong. It restores every table in a single transaction: if anything goes wrong, nothing is changed.
-4. Close the PowerShell window afterwards, which clears both values.
-
-Note: Railway's public database address does not use an encrypted connection with this tool today, so the restored data crosses the internet without transport encryption for those few minutes. See the improvements in `docs/backup-dr-audit.md`. If you prefer, ask for help running it from a Railway shell instead.
+   It prints `Connection: encrypted (TLSv1.3).` before doing anything. It refuses to run if the connection would
+   not be encrypted and verified, if the certificate does not match, if the database's migrations do not match the
+   backup, or if the passphrase is wrong. It restores every table in a single transaction: if anything goes wrong,
+   nothing is changed.
+5. Close the PowerShell window afterwards, which clears all four values. You can delete `railway-db.pem`; it is not secret.
 
 ### Step 5. Sign in and check
 

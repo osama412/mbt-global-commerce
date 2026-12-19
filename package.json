@@ -27,7 +27,8 @@
     "email:check": "tsx src/cli/email-check.ts",
     "email:check:prod": "node dist/cli/email-check.js",
     "db:restore": "tsx src/cli/restore-backup.ts",
-    "backup:verify": "tsx src/cli/verify-backup.ts"
+    "backup:verify": "tsx src/cli/verify-backup.ts",
+    "db:tls-info": "tsx src/cli/db-tls-info.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
