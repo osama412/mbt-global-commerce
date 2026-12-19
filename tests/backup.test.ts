@@ -65,7 +65,7 @@ describe("backup download", () => {
   it("is owner-only, needs a recent password check, and is audited", async () => {
     let now = new Date("2026-12-14T10:00:00Z");
     const f = await makeApp({ now: () => now });
-    const fake = { filename: "mbt-backup-x.mbtbak", bytes: Buffer.from("MBTBAK1\nciphertext"), rows: { users: 3 }, createdAt: now.toISOString() };
+    const fake = { filename: "mbt-backup-x.mbtbak", bytes: Buffer.from("MBTBAK1\nciphertext"), rows: { users: 3 }, createdAt: now.toISOString(), app: { commit: null, schema: "005_account_security" } };
     const g = await makeApp({ now: () => now, backup: { create: async () => fake, emailed: false } });
     expect((await f.call("POST", "/api/backups/download", "owner")).status).toBe(409); // not configured
     expect((await g.call("POST", "/api/backups/download", "manager")).status).toBe(403);

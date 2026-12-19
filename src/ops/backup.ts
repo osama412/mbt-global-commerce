@@ -29,7 +29,25 @@ interface BackupBody {
   format: 1;
   createdAt: string;
   migrations: string[];
+  /** The code and schema that made the backup. Absent in backups made before this was recorded. */
+  app?: BackupApp;
   tables: Record<string, unknown[]>;
+}
+
+export interface BackupApp {
+  /** Full git commit of the running code, or null if the platform did not say. */
+  commit: string | null;
+  /** The newest applied migration, e.g. "005_account_security". */
+  schema: string;
+}
+
+/**
+ * The running code's git commit. Railway sets RAILWAY_GIT_COMMIT_SHA for deploys from GitHub; SOURCE_COMMIT is a
+ * fallback for other hosts. Only a well-formed hexadecimal commit id is accepted.
+ */
+export function codeCommit(env: NodeJS.ProcessEnv): string | null {
+  const v = (env.RAILWAY_GIT_COMMIT_SHA || env.SOURCE_COMMIT || "").trim().toLowerCase();
+  return /^[0-9a-f]{7,40}$/.test(v) ? v : null;
 }
 
 function encrypt(plain: Buffer, passphrase: string): Buffer {
@@ -52,9 +70,9 @@ function decrypt(file: Buffer, passphrase: string): Buffer {
   catch { throw new Error("Wrong passphrase, or the backup file is damaged."); }
 }
 
-export interface BackupFile { filename: string; bytes: Buffer; rows: Record<string, number>; createdAt: string }
+export interface BackupFile { filename: string; bytes: Buffer; rows: Record<string, number>; createdAt: string; app: BackupApp }
 
-export async function createBackup(db: Db, passphrase: string, now = new Date()): Promise<BackupFile> {
+export async function createBackup(db: Db, passphrase: string, now = new Date(), code: { commit: string | null } = { commit: null }): Promise<BackupFile> {
   const problem = backupPassphraseProblem(passphrase) ?? (passphrase ? null : "BACKUP_PASSPHRASE is not set.");
   if (problem) throw new Error(problem);
   const body: BackupBody = { format: 1, createdAt: now.toISOString(), migrations: [], tables: {} };
@@ -62,7 +80,10 @@ export async function createBackup(db: Db, passphrase: string, now = new Date())
   // One snapshot: every table is read inside the same repeatable-read transaction.
   await db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    body.migrations = (await tx.query<{ version: string }>("SELECT version FROM schema_migrations ORDER BY version")).map((r) => r.version);
+    const applied = await tx.query<{ version: string; name: string }>("SELECT version, name FROM schema_migrations ORDER BY version");
+    body.migrations = applied.map((r) => r.version);
+    const last = applied.at(-1);
+    body.app = { commit: code.commit, schema: last ? `${last.version}_${last.name}` : "none" };
     for (const t of BACKUP_TABLES) {
       const [r] = await tx.query<{ data: string }>(`SELECT coalesce(json_agg(t), '[]')::text AS data FROM ${t} t`);
       const data = JSON.parse(r!.data) as unknown[];
@@ -72,7 +93,7 @@ export async function createBackup(db: Db, passphrase: string, now = new Date())
   });
   const bytes = encrypt(gzipSync(Buffer.from(JSON.stringify(body))), passphrase);
   const filename = `mbt-backup-${body.createdAt.slice(0, 16).replace(/[:T]/g, "-")}.mbtbak`;
-  return { filename, bytes, rows, createdAt: body.createdAt };
+  return { filename, bytes, rows, createdAt: body.createdAt, app: body.app! };
 }
 
 export function readBackup(file: Buffer, passphrase: string): BackupBody {
