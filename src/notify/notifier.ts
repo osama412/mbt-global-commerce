@@ -1,6 +1,7 @@
 import type { ApprovalRequest } from "../core/approvals.js";
 import { formatCents } from "../core/money.js";
 import type { UserRepository } from "../db/repositories.js";
+import type { SecurityEvent } from "../auth/service.js";
 import { esc, type Mailer, type SendResult } from "./email.js";
 
 /**
@@ -151,6 +152,47 @@ export class Notifier {
         "Keep your authenticator app safe: it is required every time you sign in.",
       ]),
     });
+  }
+
+  /**
+   * Important changes to an account's sign-in protection, sent to that account's own address
+   * (and, if it has none, to the owners). Never includes codes, secrets, tokens or session ids.
+   */
+  async securityChange(user: { email: string | null; displayName: string }, event: SecurityEvent): Promise<SendResult> {
+    const notYou = "If this was not you, sign in, open Security, sign out other devices, change your password and replace your authenticator.";
+    const c = ((): { subject: string; lines: string[] } => {
+      switch (event.kind) {
+        case "mfa_enabled":
+          return { subject: "Two-step verification is on", lines: ["Two-step verification was turned on for your account. Next, create recovery codes in Security and keep them somewhere safe.", notYou] };
+        case "mfa_replaced":
+          return { subject: "Your authenticator was replaced", lines: [
+            "Two-step verification now uses a new authenticator app or phone. Codes from the previous authenticator no longer work, so you can delete that entry.",
+            event.otherSessionsSignedOut ? `${event.otherSessionsSignedOut} other signed-in device(s) were signed out.` : "No other devices were signed in.",
+            notYou] };
+        case "mfa_reset_by_owner":
+          return { subject: "Your two-step verification was reset", lines: [
+            `${event.byName} reset two-step verification on your account. You will be asked to set it up again at your next sign-in. Your previous recovery codes no longer work.`,
+            "If you did not ask for this, contact the account owner immediately."] };
+        case "recovery_codes_generated":
+          return { subject: "New recovery codes were created", lines: [
+            `${event.count} new single-use recovery codes were created for your account.${event.previousRevoked ? " Any codes from the previous set no longer work." : ""}`,
+            "The codes are not in this email. They were shown once, on screen.", notYou] };
+        case "recovery_code_used":
+          return { subject: "A recovery code was used to sign in", lines: [
+            `A recovery code was used to sign in to your account${event.ip ? ` from ${event.ip}` : ""}. ${event.remaining} unused code(s) remain.`,
+            event.remaining <= 3 ? "You are running low: create a new set in Security." : "If your phone is lost, replace your authenticator in Security.",
+            notYou] };
+        case "session_revoked":
+          return { subject: "A device was signed out", lines: [`A signed-in device (${event.device}) was signed out of your account from Security.`, notYou] };
+        case "sessions_revoked":
+          return { subject: "Other devices were signed out", lines: [`${event.count} other signed-in device(s) were signed out of your account from Security.`, notYou] };
+      }
+    })();
+    const link = this.link("#security");
+    const body = layout(c.subject, [`Hello ${user.displayName},`, ...c.lines], link ? { href: link, label: "Review security" } : undefined);
+    const tag = `security_${event.kind}`;
+    if (!user.email) return this.toOwners(tag, c.subject, body);
+    return this.deliver({ to: [user.email], subject: c.subject, tag, ...body });
   }
 
   // ---------------------------------------------------------------- AI spend & daily summary

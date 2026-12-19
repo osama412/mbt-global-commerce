@@ -168,3 +168,21 @@ describe("emergency stop and scheduled jobs (migration 004)", () => {
     await db.exec("INSERT INTO ai_runs (service, model, status) VALUES ('x', 'm', 'stopped')");
   });
 });
+
+describe("recovery codes (migration 005)", () => {
+  it("stores only well-formed hashes, once per user, with ordered timestamps", async () => {
+    const [u] = await db.query<{ id: string }>("INSERT INTO users (display_name, role, email) VALUES ('R', 'owner', 'r5@example.com') RETURNING id");
+    const h = "a".repeat(64);
+    await db.query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, now())", [u!.id, h]);
+    await expect(db.query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, now())", [u!.id, h])).rejects.toThrow(/duplicate/);
+    await expect(db.query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, now())", [u!.id, "ABCD-EFGH"])).rejects.toThrow(/check constraint|value too long/);
+    await expect(db.query("INSERT INTO recovery_codes (user_id, code_hash, created_at, used_at) VALUES ($1, $2, now(), now() - interval '1 hour')", [u!.id, "b".repeat(64)])).rejects.toThrow(/check constraint/);
+    await expect(db.query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES (gen_random_uuid(), $1, now())", ["c".repeat(64)])).rejects.toThrow(/foreign key/);
+  });
+
+  it("is additive: the users table keeps its columns", async () => {
+    expect(applied).toContain("005_account_security");
+    const cols = (await db.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_name = 'users'")).map((r) => r.column_name);
+    expect(cols).toEqual(expect.arrayContaining(["password_hash", "mfa_secret_enc", "mfa_enabled", "mfa_last_step"]));
+  });
+});

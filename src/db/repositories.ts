@@ -117,6 +117,28 @@ export interface SessionRepository {
   revoke(idHash: string, at: string): Promise<void>;
   /** Returns the number revoked. */
   revokeAllForUser(userId: string, at: string, exceptIdHash?: string): Promise<number>;
+  /** Sessions that are not revoked and not past their absolute expiry at `now`, newest activity first. */
+  listActiveForUser(userId: string, now: string): Promise<SessionRecord[]>;
+}
+
+/** Single-use emergency codes for two-step verification. Only keyed hashes are stored. */
+export interface RecoveryCodeStatus {
+  /** Codes in the current set that are neither used nor revoked. */
+  remaining: number;
+  /** Size of the current set (0 when none was ever generated or all were revoked). */
+  total: number;
+  /** When the current set was generated. */
+  createdAt: string | null;
+}
+
+export interface RecoveryCodeRepository {
+  /** Atomically revoke every live code for the user and store the new set. Returns how many were revoked. */
+  replaceForUser(userId: string, codeHashes: string[], at: string): Promise<number>;
+  /** Atomically mark one live code used. True only for the first use of a live code. */
+  consume(userId: string, codeHash: string, at: string): Promise<boolean>;
+  status(userId: string): Promise<RecoveryCodeStatus>;
+  /** Revoke every live code for the user (for example when two-step verification is reset). Returns how many. */
+  revokeAllForUser(userId: string, at: string): Promise<number>;
 }
 
 export interface ApiTokenRecord {
@@ -250,6 +272,7 @@ export interface Repositories {
   aiUsage: AiUsageRepository;
   webhooks: WebhookRepository;
   ops: OpsRepository;
+  recoveryCodes: RecoveryCodeRepository;
 }
 
 /** The AI operations engine's service-account user (created by migration 002). */

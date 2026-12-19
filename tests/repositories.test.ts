@@ -140,6 +140,51 @@ describe.each(backends)("repositories (%s)", (_name, fresh) => {
     expect((await apiTokens.findByHash("d".repeat(64)))!.revokedAt).toBe("2026-12-14T11:00:00.000Z");
   });
 
+  it("sessions: list only a user's live sessions, most recently active first", async () => {
+    const { users, sessions } = await fresh();
+    const u = await users.create({ email: "l@example.com", displayName: "L", role: "owner" });
+    const other = await users.create({ email: "o@example.com", displayName: "O", role: "analyst" });
+    const base = { userId: u.id, createdAt: "2026-12-14T10:00:00.000Z", lastSeenAt: "2026-12-14T10:00:00.000Z", expiresAt: "2026-12-14T22:00:00.000Z", reauthenticatedAt: "2026-12-14T10:00:00.000Z", revokedAt: null, ip: null, userAgent: null };
+    await sessions.create({ ...base, idHash: "1".repeat(64) });
+    await sessions.create({ ...base, idHash: "2".repeat(64), lastSeenAt: "2026-12-14T10:30:00.000Z" });
+    await sessions.create({ ...base, idHash: "3".repeat(64), revokedAt: "2026-12-14T10:05:00.000Z" });
+    await sessions.create({ ...base, idHash: "4".repeat(64), expiresAt: "2026-12-14T10:10:00.000Z" });
+    await sessions.create({ ...base, idHash: "5".repeat(64), userId: other.id });
+    const live = await sessions.listActiveForUser(u.id, "2026-12-14T11:00:00.000Z");
+    expect(live.map((x) => x.idHash)).toEqual(["2".repeat(64), "1".repeat(64)]);
+    expect(await sessions.listActiveForUser("not-a-uuid", "2026-12-14T11:00:00.000Z")).toEqual([]);
+  });
+
+  it("recovery codes: replace a set atomically, use each code once, revoke without deleting", async () => {
+    const { users, recoveryCodes } = await fresh();
+    const u = await users.create({ email: "r@example.com", displayName: "R", role: "owner" });
+    const v = await users.create({ email: "v@example.com", displayName: "V", role: "manager" });
+    const h = (c: string) => c.repeat(64);
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 0, total: 0, createdAt: null });
+    expect(await recoveryCodes.replaceForUser(u.id, ["a", "b", "c"].map(h), "2026-12-14T10:00:00.000Z")).toBe(0);
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 3, total: 3, createdAt: "2026-12-14T10:00:00.000Z" });
+    expect(await recoveryCodes.consume(u.id, h("a"), "2026-12-14T10:05:00.000Z")).toBe(true);
+    expect(await recoveryCodes.consume(u.id, h("a"), "2026-12-14T10:06:00.000Z")).toBe(false); // single use
+    expect(await recoveryCodes.consume(v.id, h("b"), "2026-12-14T10:06:00.000Z")).toBe(false); // bound to its user
+    expect(await recoveryCodes.consume(u.id, h("6"), "2026-12-14T10:06:00.000Z")).toBe(false);
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 2, total: 3, createdAt: "2026-12-14T10:00:00.000Z" });
+
+    // Regenerating revokes the two unused codes; the old codes stop working, the new set is current.
+    expect(await recoveryCodes.replaceForUser(u.id, ["7", "d", "e"].map(h), "2026-12-14T11:00:00.000Z")).toBe(2);
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 3, total: 3, createdAt: "2026-12-14T11:00:00.000Z" });
+    expect(await recoveryCodes.consume(u.id, h("c"), "2026-12-14T11:01:00.000Z")).toBe(false);
+    expect(await recoveryCodes.consume(u.id, h("b"), "2026-12-14T11:01:00.000Z")).toBe(false); // revoked with the old set
+    expect(await recoveryCodes.consume(u.id, h("7"), "2026-12-14T11:01:00.000Z")).toBe(true);
+    await expect(recoveryCodes.replaceForUser(u.id, [h("8"), h("8")], "2026-12-14T12:00:00.000Z")).rejects.toThrow(/duplicate/);
+    await expect(recoveryCodes.replaceForUser(u.id, [h("9"), h("a")], "2026-12-14T12:00:00.000Z")).rejects.toThrow(/duplicate/); // never reissue an old code
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 2, total: 3, createdAt: "2026-12-14T11:00:00.000Z" }); // failed replace changed nothing
+
+    expect(await recoveryCodes.revokeAllForUser(u.id, "2026-12-14T13:00:00.000Z")).toBe(2);
+    expect(await recoveryCodes.status(u.id)).toEqual({ remaining: 0, total: 0, createdAt: null });
+    expect(await recoveryCodes.consume(u.id, h("d"), "2026-12-14T13:01:00.000Z")).toBe(false);
+    expect(await recoveryCodes.status("not-a-uuid")).toEqual({ remaining: 0, total: 0, createdAt: null });
+  });
+
   it("rate-limit counters are per key and per window", async () => {
     const { rateLimits } = await fresh();
     const w1 = "2026-12-14T10:00:00.000Z", w2 = "2026-12-14T10:01:00.000Z";

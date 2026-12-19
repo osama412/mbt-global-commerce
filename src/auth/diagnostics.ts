@@ -11,7 +11,7 @@ export type SignInRefusal =
   | { kind: "unknown_email"; typedEmail: string }
   | { kind: "inactive" | "service_account" | "no_password"; role: Role }
   | { kind: "locked"; role: Role; lockedUntil: string }
-  | { kind: "bad_password" | "bad_code"; role: Role; failedCount: number; maxAttempts: number; lockedUntil: string | null; lockMinutes: number }
+  | { kind: "bad_password" | "bad_code" | "bad_recovery_code"; role: Role; failedCount: number; maxAttempts: number; lockedUntil: string | null; lockMinutes: number }
   | { kind: "code_reused"; role: Role };
 
 /** "m•••@g•••.com": enough to spot a different address, not enough to reveal it. */
@@ -40,8 +40,11 @@ export function describeRefusal(r: SignInRefusal): string {
     case "code_reused":
       return `Sign-in refused: password correct, but the 6-digit code had already been used for the ${r.role} account (not counted as a failure).`;
     case "bad_password":
-    case "bad_code": {
-      const what = r.kind === "bad_password" ? "wrong password" : "password correct, but the 6-digit code was wrong";
+    case "bad_code":
+    case "bad_recovery_code": {
+      const what = r.kind === "bad_password" ? "wrong password"
+        : r.kind === "bad_code" ? "password correct, but the 6-digit code was wrong"
+        : "password correct, but the recovery code was not valid (wrong, already used or replaced)";
       return r.lockedUntil
         ? `Sign-in refused: ${what} for the ${r.role} account. That was failure ${r.maxAttempts} of ${r.maxAttempts}, so the account is now locked until ${hhmm(r.lockedUntil)}.`
         : `Sign-in refused: ${what} for the ${r.role} account (failure ${r.failedCount} of ${r.maxAttempts} before a ${r.lockMinutes}-minute lock).`;
@@ -52,7 +55,7 @@ export function describeRefusal(r: SignInRefusal): string {
 const REASONS: Record<string, string> = {
   unknown_or_inactive: "unknown email or deactivated account", locked: "refused while locked", bad_password: "wrong password",
   bad_totp: "wrong 6-digit code", totp_reused: "6-digit code already used", bad_reset_totp: "wrong 6-digit code during a reset",
-  bad_reauth: "wrong password or code when confirming identity",
+  bad_reauth: "wrong password or code when confirming identity", bad_recovery_code: "recovery code not valid",
 };
 
 function describeEvent(e: AuditEvent, who: string): string | null {
@@ -66,6 +69,11 @@ function describeEvent(e: AuditEvent, who: string): string | null {
     "auth.password_changed": "password changed",
     "auth.mfa_enabled": "two-step verification turned on",
     "auth.mfa_disabled": "two-step verification turned off",
+    "auth.mfa_replaced": "authenticator replaced",
+    "auth.recovery_codes_generated": "new recovery codes generated",
+    "auth.recovery_code_used": "signed in with a recovery code",
+    "auth.session_revoked": "signed out another device",
+    "auth.sessions_revoked": "signed out all other devices",
     "user.owner_bootstrapped": "owner account created",
   } as Record<string, string>)[e.action];
   return text ? `${when(e.at)} ${text} (${who})` : null;

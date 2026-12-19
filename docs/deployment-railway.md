@@ -284,8 +284,13 @@ approve live mode in a later release.
 ## Day to day
 - **Updates:** merging a pull request into `main` redeploys automatically. Migrations run first, and a failing
   release never replaces the running one.
-- **Lost phone:** your authenticator entries are in the Passwords app on your other Apple devices. With a second
-  owner, they can turn off your two-step verification in **Users and access**.
+- **Recovery codes:** in **Your security**, create recovery codes once and save them in your password manager or on
+  paper, away from your phone. Each works once in place of the 6-digit code.
+- **New phone:** in **Your security**, tap **Replace authenticator**, add the new entry, and enter its code. The old
+  entry keeps working until then; afterwards you can delete it.
+- **Lost phone:** on the sign-in page, tap **Lost your phone? Use a recovery code**, then replace the
+  authenticator and create a new set of codes. Your authenticator entries may also be in the Passwords app on your
+  other Apple devices. With a second owner, they can reset your two-step verification in **Users and access**.
 - **Forgot password:** use **Forgot password?** on the sign-in page. The link lasts 30 minutes and also asks for
   your authenticator code.
 - **Rotating an API key:** create the new key, update the sealed variable (**⋯ → Edit**), and Railway redeploys.

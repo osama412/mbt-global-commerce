@@ -1,7 +1,9 @@
-import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { createHash, createHmac, hkdfSync, randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { AuditLog } from "../core/audit.js";
 import { ROLES, type Principal, type Role } from "../core/rbac.js";
-import type { ApiTokenRepository, OneTimeTokenRepository, SessionRecord, SessionRepository, UserRecord, UserRepository } from "../db/repositories.js";
+import type {
+  ApiTokenRepository, OneTimeTokenRepository, RecoveryCodeRepository, RecoveryCodeStatus, SessionRecord, SessionRepository, UserRecord, UserRepository,
+} from "../db/repositories.js";
 import { DEFAULT_SCRYPT, generatePassword, hashPassword, needsRehash, passwordProblems, verifyPassword } from "./passwords.js";
 import { open, seal } from "./secretbox.js";
 import type { SignInRefusal } from "./diagnostics.js";
@@ -23,6 +25,8 @@ export interface AuthConfig {
   mfaRequiredRoles: readonly Role[];
   passwordResetTtlMs: number;
   setupCodeTtlMs: number;
+  /** How long a started authenticator replacement stays valid before it must be confirmed. */
+  mfaReplaceTtlMs: number;
 }
 
 export const DEFAULT_AUTH_CONFIG: AuthConfig = {
@@ -35,6 +39,7 @@ export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   mfaRequiredRoles: ["owner", "manager"],
   passwordResetTtlMs: 30 * 60_000,
   setupCodeTtlMs: 60 * 60_000,
+  mfaReplaceTtlMs: 10 * 60_000,
 };
 
 /** Security emails the auth service triggers. Implemented by the Notifier; all best-effort. */
@@ -43,7 +48,19 @@ export interface AuthNotifications {
   passwordChanged(user: UserRecord): Promise<unknown>;
   passwordResetLink(user: { email: string; displayName: string }, token: string, minutes: number): Promise<unknown>;
   ownerSetupCompleted(user: UserRecord): Promise<unknown>;
+  /** Important changes to an account's sign-in protection, sent to that account's own address. */
+  securityChange(user: UserRecord, event: SecurityEvent): Promise<unknown>;
 }
+
+/** Security changes that trigger an email. Never carries codes, secrets, tokens or session ids. */
+export type SecurityEvent =
+  | { kind: "mfa_enabled" }
+  | { kind: "mfa_replaced"; otherSessionsSignedOut: number }
+  | { kind: "mfa_reset_by_owner"; byName: string }
+  | { kind: "recovery_codes_generated"; count: number; previousRevoked: number }
+  | { kind: "recovery_code_used"; remaining: number; ip: string | null }
+  | { kind: "session_revoked"; device: string }
+  | { kind: "sessions_revoked"; count: number };
 
 /** Unambiguous characters for codes a person may copy by hand (no 0/O, 1/I/L). */
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -53,6 +70,43 @@ export function newSetupCode(): string {
   return [0, 5, 10, 15, 20].map((i) => chars.slice(i, i + 5).join("")).join("-");
 }
 export const normalizeSetupCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/** Emergency recovery codes: how many per set, and their shape (16 characters, about 79 bits each). */
+export const RECOVERY_CODE_COUNT = 10;
+const RECOVERY_CODE_LENGTH = 16;
+const RECOVERY_CODE_SHAPE = new RegExp(`^[${CODE_ALPHABET}]{${RECOVERY_CODE_LENGTH}}$`);
+/** Shown as four groups of four, for example 7KQM-R2XH-W9CB-PT4E. */
+export function newRecoveryCode(): string {
+  const chars = Array.from({ length: RECOVERY_CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]!);
+  return [0, 4, 8, 12].map((i) => chars.slice(i, i + 4).join("")).join("-");
+}
+/** Ignores spaces, dashes and letter case, so a code can be typed however it was written down. */
+export const normalizeRecoveryCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+export const looksLikeRecoveryCode = (code: string) => RECOVERY_CODE_SHAPE.test(normalizeRecoveryCode(code));
+
+/** A short, non-identifying description of a browser, from its User-Agent ("Safari on iPhone"). */
+export function describeDevice(userAgent: string | null): string {
+  const ua = userAgent ?? "";
+  if (!ua) return "Unknown device";
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android"
+    : /Macintosh|Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux" : "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /CriOS|Chrome\//.test(ua) ? "Chrome" : /FxiOS|Firefox\//.test(ua) ? "Firefox"
+    : /Safari\//.test(ua) ? "Safari" : "";
+  if (browser && os) return `${browser} on ${os}`;
+  return browser || os || "Unknown device";
+}
+
+export interface SessionSummary {
+  /** Opaque reference for revoking this session; not the session cookie and not its stored hash. */
+  id: string;
+  current: boolean;
+  device: string;
+  ip: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+}
+const sessionRef = (idHash: string) => sha256Hex(`session-ref:${idHash}`).slice(0, 32);
 
 /**
  * An owner-chosen setup token (OWNER_SETUP_TOKEN) must be long and varied enough to resist guessing
@@ -73,8 +127,8 @@ export class AuthError extends Error {
 }
 
 export type LoginResult =
-  | { ok: true; sessionToken: string; session: SessionRecord; user: PublicUser }
-  | { ok: false; reason: "invalid_credentials" | "mfa_required" | "invalid_code" | "code_reused" };
+  | { ok: true; sessionToken: string; session: SessionRecord; user: PublicUser; recoveryCodesRemaining?: number }
+  | { ok: false; reason: "invalid_credentials" | "mfa_required" | "invalid_code" | "code_reused" | "invalid_recovery_code" };
 
 export interface PublicUser {
   id: string;
@@ -104,6 +158,8 @@ export interface AuthDeps {
   mfaKey: Buffer | null;
   /** Owner setup codes and password-reset links. Required for those flows. */
   oneTimeTokens?: OneTimeTokenRepository;
+  /** Emergency recovery codes for two-step verification. Required for those flows. */
+  recoveryCodes?: RecoveryCodeRepository;
   notify?: AuthNotifications;
   now?: () => Date;
   config?: Partial<AuthConfig>;
@@ -136,6 +192,7 @@ export class AuthService {
   readonly config: AuthConfig;
   private readonly now: () => Date;
   private dummyHash: Promise<string> | null = null;
+  private recoveryKeyCache: Buffer | null = null;
 
   constructor(private readonly deps: AuthDeps) {
     this.config = { ...DEFAULT_AUTH_CONFIG, ...deps.config };
@@ -152,7 +209,9 @@ export class AuthService {
 
   // ------------------------------------------------------------------ login & sessions
 
-  async login(input: { email: string; password: string; totp?: string | undefined; ip?: string | null; userAgent?: string | null }): Promise<LoginResult> {
+  async login(input: {
+    email: string; password: string; totp?: string | undefined; recoveryCode?: string | undefined; ip?: string | null; userAgent?: string | null;
+  }): Promise<LoginResult> {
     const { users, audit } = this.deps;
     const user = await users.findByEmail(input.email.trim());
     const now = this.now();
@@ -176,7 +235,17 @@ export class AuthService {
       this.refused({ kind: "bad_password", role: user.role, ...after });
       return { ok: false, reason: "invalid_credentials" };
     }
-    if (user.mfaEnabled) {
+    let recoveryCodesRemaining: number | undefined;
+    if (user.mfaEnabled && input.recoveryCode && !input.totp) {
+      // Lost phone: a single-use recovery code replaces the 6-digit code. A wrong one counts toward the lock.
+      const used = await this.useRecoveryCode(user, input.recoveryCode, input.ip ?? null);
+      if (used === null) {
+        const after = await this.failed(user, "bad_recovery_code", input.ip);
+        this.refused({ kind: "bad_recovery_code", role: user.role, ...after });
+        return { ok: false, reason: after.lockedUntil ? "invalid_credentials" : "invalid_recovery_code" };
+      }
+      recoveryCodesRemaining = used;
+    } else if (user.mfaEnabled) {
       // The password is already proven here (the code prompt itself says so), so naming the code
       // problem reveals nothing new. A reused code is not a guess: it is refused but not counted.
       if (!input.totp) return { ok: false, reason: "mfa_required" };
@@ -196,7 +265,8 @@ export class AuthService {
     const patch: Parameters<UserRepository["update"]>[1] = { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now.toISOString() };
     if (needsRehash(user.passwordHash!, this.config.scrypt)) patch.passwordHash = await hashPassword(input.password, this.config.scrypt);
     const updated = (await users.update(user.id, patch))!;
-    return this.startSession(updated, input.ip, input.userAgent);
+    const started = await this.startSession(updated, input.ip, input.userAgent);
+    return recoveryCodesRemaining === undefined ? started : { ...started, recoveryCodesRemaining };
   }
 
   /** Records a failed attempt. Returns the counter and, if this attempt locked the account, the lock's end. */
@@ -224,6 +294,41 @@ export class AuthService {
 
   private async checkTotp(user: UserRecord, code: string): Promise<boolean> {
     return (await this.checkTotpDetailed(user, code)) === "ok";
+  }
+
+  /**
+   * The second step for confirming identity (step-up, password reset): the 6-digit code, or
+   * a recovery code when the phone is not available. A recovery code is used up either way.
+   */
+  private async checkSecondFactor(user: UserRecord, code: string, ip: string | null = null): Promise<boolean> {
+    if (/^\d{6}$/.test(code.trim())) return this.checkTotp(user, code);
+    return (await this.useRecoveryCode(user, code, ip)) !== null;
+  }
+
+  private recoveryKey(): Buffer {
+    if (!this.deps.mfaKey) throw new AuthError("mfa_unavailable", "MFA is not configured on this server (MFA_ENCRYPTION_KEY).", 409);
+    // A separate key derived from MFA_ENCRYPTION_KEY: recovery-code hashes are useless without the server key.
+    this.recoveryKeyCache ??= Buffer.from(hkdfSync("sha256", this.deps.mfaKey, Buffer.alloc(0), "mbt recovery codes v1", 32));
+    return this.recoveryKeyCache;
+  }
+
+  private recoveryHash(userId: string, code: string): string {
+    return createHmac("sha256", this.recoveryKey()).update(`${userId}:${normalizeRecoveryCode(code)}`).digest("hex");
+  }
+
+  private requireRecoveryCodes(): RecoveryCodeRepository {
+    if (!this.deps.recoveryCodes || !this.deps.mfaKey) throw new AuthError("unavailable", "Recovery codes are not available on this server.", 409);
+    return this.deps.recoveryCodes;
+  }
+
+  /** Use up one recovery code. Returns how many remain, or null if the code is not live for this user. */
+  private async useRecoveryCode(user: UserRecord, code: string, ip: string | null): Promise<number | null> {
+    if (!this.deps.recoveryCodes || !this.deps.mfaKey || !user.mfaEnabled || !looksLikeRecoveryCode(code)) return null;
+    if (!(await this.deps.recoveryCodes.consume(user.id, this.recoveryHash(user.id, code), this.nowIso()))) return null;
+    const { remaining } = await this.deps.recoveryCodes.status(user.id);
+    await this.deps.audit.record(user.id, "auth.recovery_code_used", user.id, { remaining, ip });
+    this.notify((n) => n.securityChange(user, { kind: "recovery_code_used", remaining, ip }));
+    return remaining;
   }
 
   private async checkTotpDetailed(user: UserRecord, code: string): Promise<"ok" | "reused" | "invalid"> {
@@ -276,6 +381,11 @@ export class AuthService {
     return this.mfaAvailable && !user.isServiceAccount && !user.mfaEnabled && this.config.mfaRequiredRoles.includes(user.role);
   }
 
+  /** False for roles that must keep two-step verification on (owners and managers): the button is not offered. */
+  canTurnOffOwnMfa(user: UserRecord): boolean {
+    return user.mfaEnabled && !(this.mfaAvailable && this.config.mfaRequiredRoles.includes(user.role));
+  }
+
   isRecentlyAuthenticated(session: SessionRecord): boolean {
     return this.now().getTime() - Date.parse(session.reauthenticatedAt) < this.config.reauthWindowMs;
   }
@@ -289,7 +399,7 @@ export class AuthService {
   async reauthenticate(ctx: SessionContext, password: string, code?: string): Promise<void> {
     const user = (await this.deps.users.findById(ctx.user.id))!;
     if (user.lockedUntil && Date.parse(user.lockedUntil) > this.now().getTime()) throw new AuthError("locked", "Too many attempts. Try again later.", 401);
-    const ok = (await verifyPassword(password, user.passwordHash ?? "")) && (!user.mfaEnabled || (!!code && (await this.checkTotp(user, code))));
+    const ok = (await verifyPassword(password, user.passwordHash ?? "")) && (!user.mfaEnabled || (!!code && (await this.checkSecondFactor(user, code))));
     if (!ok) {
       await this.failed(user, "bad_reauth");
       throw new AuthError("invalid_credentials", "Password or code is incorrect.", 401);
@@ -334,17 +444,115 @@ export class AuthService {
     await this.deps.users.update(user.id, { mfaEnabled: true });
     await this.deps.sessions.revokeAllForUser(user.id, this.nowIso(), ctx.session.idHash);
     await this.deps.audit.record(user.id, "auth.mfa_enabled", user.id);
+    this.notify((n) => n.securityChange(user, { kind: "mfa_enabled" }));
+  }
+
+  /**
+   * Move two-step verification to a new phone or app without ever turning it off. Step 1 creates
+   * the new secret and returns it sealed to this user and this session; nothing is stored, so the
+   * current authenticator keeps working until step 2 proves the new one.
+   */
+  async beginMfaReplacement(ctx: SessionContext): Promise<{ secret: string; otpauthUri: string; pending: string; expiresAt: string }> {
+    if (!this.deps.mfaKey) throw new AuthError("mfa_unavailable", "MFA is not configured on this server (MFA_ENCRYPTION_KEY).", 409);
+    const user = (await this.deps.users.findById(ctx.user.id))!;
+    if (!user.mfaEnabled) throw new AuthError("mfa_not_enabled", "Turn on two-step verification first.", 409);
+    const secret = newTotpSecret();
+    const expires = this.now().getTime() + this.config.mfaReplaceTtlMs;
+    const stamp = Buffer.alloc(8); stamp.writeBigUInt64BE(BigInt(expires));
+    const pending = seal(this.deps.mfaKey, Buffer.concat([stamp, secret]), `mfa-replace:${user.id}:${ctx.session.idHash}`);
+    await this.deps.audit.record(user.id, "auth.mfa_replace_started", user.id);
+    return { secret: base32Encode(secret), otpauthUri: otpauthUri(secret, user.email ?? user.displayName), pending, expiresAt: new Date(expires).toISOString() };
+  }
+
+  /** Step 2: a code from the new authenticator swaps it in, in one update. Other devices are signed out. */
+  async confirmMfaReplacement(ctx: SessionContext, pending: string, code: string): Promise<{ otherSessionsSignedOut: number }> {
+    if (!this.deps.mfaKey) throw new AuthError("mfa_unavailable", "MFA is not configured on this server (MFA_ENCRYPTION_KEY).", 409);
+    const user = (await this.deps.users.findById(ctx.user.id))!;
+    if (!user.mfaEnabled) throw new AuthError("mfa_not_enabled", "Turn on two-step verification first.", 409);
+    const expired = () => new AuthError("replace_expired", "This replacement expired or was started elsewhere. Start again; your current authenticator still works.", 409);
+    let plain: Buffer;
+    try { plain = open(this.deps.mfaKey, pending, `mfa-replace:${user.id}:${ctx.session.idHash}`); } catch { throw expired(); }
+    if (plain.length < 9 || Number(plain.readBigUInt64BE(0)) <= this.now().getTime()) throw expired();
+    const secret = plain.subarray(8);
+    const step = verifyTotp(secret, code.trim(), this.now(), null);
+    if (step == null) {
+      throw new AuthError("invalid_code", "That code is not from the new authenticator entry, or the phone's clock is off. Your current authenticator still works.", 400);
+    }
+    await this.deps.users.update(user.id, { mfaSecretEnc: seal(this.deps.mfaKey, secret, `mfa:${user.id}`), mfaLastStep: step, mfaEnabled: true });
+    const n = await this.deps.sessions.revokeAllForUser(user.id, this.nowIso(), ctx.session.idHash);
+    await this.deps.audit.record(user.id, "auth.mfa_replaced", user.id, { otherSessionsSignedOut: n });
+    this.notify((x) => x.securityChange(user, { kind: "mfa_replaced", otherSessionsSignedOut: n }));
+    return { otherSessionsSignedOut: n };
+  }
+
+  // ------------------------------------------------------------------ recovery codes
+
+  async recoveryCodeStatus(ctx: SessionContext): Promise<RecoveryCodeStatus & { available: boolean }> {
+    if (!this.deps.recoveryCodes || !this.deps.mfaKey) return { available: false, remaining: 0, total: 0, createdAt: null };
+    return { available: true, ...(await this.deps.recoveryCodes.status(ctx.user.id)) };
+  }
+
+  /**
+   * Create a new set of single-use recovery codes. They are returned once, here, and only their
+   * keyed hashes are stored. Any previous set stops working at the same moment.
+   */
+  async generateRecoveryCodes(ctx: SessionContext): Promise<{ codes: string[]; createdAt: string; previousRevoked: number }> {
+    const repo = this.requireRecoveryCodes();
+    const user = (await this.deps.users.findById(ctx.user.id))!;
+    if (!user.mfaEnabled) throw new AuthError("mfa_not_enabled", "Turn on two-step verification first.", 409);
+    const codes = new Set<string>();
+    while (codes.size < RECOVERY_CODE_COUNT) codes.add(newRecoveryCode());
+    const list = [...codes];
+    const createdAt = this.nowIso();
+    const previousRevoked = await repo.replaceForUser(user.id, list.map((c) => this.recoveryHash(user.id, c)), createdAt);
+    await this.deps.audit.record(user.id, "auth.recovery_codes_generated", user.id, { count: list.length, previousRevoked });
+    this.notify((n) => n.securityChange(user, { kind: "recovery_codes_generated", count: list.length, previousRevoked }));
+    return { codes: list, createdAt, previousRevoked };
+  }
+
+  // ------------------------------------------------------------------ own sessions (signed-in devices)
+
+  async listSessions(ctx: SessionContext): Promise<SessionSummary[]> {
+    const now = this.now().getTime();
+    return (await this.deps.sessions.listActiveForUser(ctx.user.id, this.nowIso()))
+      .filter((s) => Date.parse(s.lastSeenAt) + this.config.idleTimeoutMs > now)
+      .map((s) => ({
+        id: sessionRef(s.idHash), current: s.idHash === ctx.session.idHash, device: describeDevice(s.userAgent), ip: s.ip,
+        createdAt: s.createdAt, lastSeenAt: s.lastSeenAt, expiresAt: s.expiresAt,
+      }));
+  }
+
+  /** Sign out one other device. The current session ends with Sign out, so a tap here cannot lock you out. */
+  async revokeSession(ctx: SessionContext, id: string): Promise<void> {
+    const all = await this.deps.sessions.listActiveForUser(ctx.user.id, this.nowIso());
+    const target = all.find((s) => sessionRef(s.idHash) === id);
+    if (!target) throw new AuthError("not_found", "That session has already ended.", 404);
+    if (target.idHash === ctx.session.idHash) throw new AuthError("current_session", "This is the device you are using. Use Sign out instead.", 409);
+    await this.deps.sessions.revoke(target.idHash, this.nowIso());
+    const device = describeDevice(target.userAgent);
+    await this.deps.audit.record(ctx.user.id, "auth.session_revoked", ctx.user.id, { device });
+    this.notify((n) => n.securityChange(ctx.user, { kind: "session_revoked", device }));
+  }
+
+  async revokeOtherSessions(ctx: SessionContext): Promise<number> {
+    const count = await this.deps.sessions.revokeAllForUser(ctx.user.id, this.nowIso(), ctx.session.idHash);
+    await this.deps.audit.record(ctx.user.id, "auth.sessions_revoked", ctx.user.id, { count });
+    if (count > 0) this.notify((n) => n.securityChange(ctx.user, { kind: "sessions_revoked", count }));
+    return count;
   }
 
   async disableMfa(ctx: SessionContext, targetUserId = ctx.user.id): Promise<void> {
     const target = targetUserId === ctx.user.id ? ctx.user : await this.deps.users.findById(targetUserId);
     if (!target) throw new AuthError("not_found", "User not found.", 404);
     // Required roles may reset (owner-assisted recovery, then re-enrol at next sign-in) but not opt out themselves.
-    if (targetUserId === ctx.user.id && this.mfaAvailable && this.config.mfaRequiredRoles.includes(target.role)) {
+    if (targetUserId === ctx.user.id && !this.canTurnOffOwnMfa(target) && target.mfaEnabled) {
       throw new AuthError("mfa_required", "Two-step verification is required for your role and cannot be turned off.", 409);
     }
     await this.deps.users.update(targetUserId, { mfaEnabled: false, mfaSecretEnc: null, mfaLastStep: null });
-    await this.deps.audit.record(ctx.user.id, "auth.mfa_disabled", targetUserId);
+    // The old recovery codes belonged to the old authenticator; the person re-enrols and makes new ones.
+    const codesRevoked = (await this.deps.recoveryCodes?.revokeAllForUser(targetUserId, this.nowIso())) ?? 0;
+    await this.deps.audit.record(ctx.user.id, "auth.mfa_disabled", targetUserId, { recoveryCodesRevoked: codesRevoked });
+    if (targetUserId !== ctx.user.id) this.notify((n) => n.securityChange(target, { kind: "mfa_reset_by_owner", byName: ctx.user.displayName }));
   }
 
   // ------------------------------------------------------------------ user management (owner only; checked by the caller)
@@ -492,7 +700,7 @@ export class AuthService {
     this.assertPolicy(input.newPassword, user.email);
     if (user.mfaEnabled) {
       if (!input.totp) throw new AuthError("mfa_required", "Enter the 6-digit code from your authenticator app.", 401);
-      if (!(await this.checkTotp(user, input.totp))) {
+      if (!(await this.checkSecondFactor(user, input.totp, input.ip ?? null))) {
         await this.failed(user, "bad_reset_totp", input.ip);
         throw new AuthError("invalid_code", "That code is not valid.", 401);
       }

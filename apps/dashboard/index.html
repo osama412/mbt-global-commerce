@@ -30,8 +30,9 @@
       <label for="password" class="mbt-eyebrow mbt-eyebrow--on-dark">Password</label>
       <input id="password" class="mbt-input" type="password" autocomplete="current-password" required maxlength="256">
       <div id="totpRow" class="login__totp" hidden>
-        <label for="totp" class="mbt-eyebrow mbt-eyebrow--on-dark">Authenticator code</label>
+        <label for="totp" id="totpLabel" class="mbt-eyebrow mbt-eyebrow--on-dark">Authenticator code</label>
         <input id="totp" class="mbt-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+        <button type="button" class="login__link link-btn" data-recovery-toggle="totp" data-label="totpLabel">Lost your phone? Use a recovery code</button>
       </div>
       <button class="mbt-btn mbt-btn--gold" type="submit">Sign in</button>
       <p id="loginError" class="login__error" role="alert" hidden></p>
@@ -65,6 +66,7 @@
     </aside>
     <main class="content">
       <div id="stopBanner" class="stop-banner" role="alert" hidden></div>
+      <div id="securityNotice" class="alert" role="status" hidden></div>
       <div class="banner" role="note">No live checkout, listings or purchases. Marketplace writes are dry-run. Anything that spends money waits for your approval.</div>
       <section id="view" aria-live="polite"></section>
     </main>
@@ -84,7 +86,8 @@
       <h2 id="reauthTitle" class="reauth__title">Enter your password to continue</h2>
       <p class="note">Approvals and account changes need a recent password check.</p>
       <label class="field">Password<input id="reauthPassword" class="mbt-input" type="password" autocomplete="current-password" required maxlength="256"></label>
-      <label id="reauthTotpRow" class="field" hidden>Authenticator code<input id="reauthTotp" class="mbt-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
+      <div id="reauthTotpRow" class="field" hidden><label for="reauthTotp" id="reauthTotpLabel">Authenticator code</label><input id="reauthTotp" class="mbt-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6">
+        <button type="button" class="mbt-link link-btn" data-recovery-toggle="reauthTotp" data-label="reauthTotpLabel">Use a recovery code instead</button></div>
       <p id="reauthError" class="form-error" role="alert" hidden></p>
       <div class="actions actions--flush">
         <button class="mbt-btn mbt-btn--primary btn-sm" type="submit" value="ok">Confirm</button>

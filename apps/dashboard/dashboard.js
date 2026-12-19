@@ -13,6 +13,35 @@
   const otpLink = (uri) => uri ? `<p><a class="mbt-btn mbt-btn--outline btn-sm" href="${esc(uri)}">Open in authenticator app</a></p>` : "";
   let me = null;
   let reauthPending = null;
+  const when = (t) => t ? esc(new Date(t).toLocaleString()) : "–";
+
+  // A code field switches between the 6-digit authenticator code and a 16-character recovery code.
+  function setRecoveryMode(input, on) {
+    if (!input) return;
+    input.dataset.recovery = on ? "1" : "";
+    input.value = "";
+    if (on) {
+      input.setAttribute("inputmode", "text"); input.removeAttribute("pattern"); input.maxLength = 24;
+      input.setAttribute("autocapitalize", "characters"); input.setAttribute("autocomplete", "off"); input.setAttribute("spellcheck", "false");
+      input.placeholder = "XXXX-XXXX-XXXX-XXXX";
+    } else {
+      input.setAttribute("inputmode", "numeric"); input.setAttribute("pattern", "[0-9]{6}"); input.maxLength = 6;
+      input.setAttribute("autocomplete", "one-time-code"); input.removeAttribute("autocapitalize"); input.placeholder = "";
+    }
+    const toggle = document.querySelector(`[data-recovery-toggle="${input.id}"]`);
+    const lbl = toggle?.dataset.label ? document.getElementById(toggle.dataset.label) : null;
+    if (lbl) lbl.textContent = on ? "Recovery code" : "Authenticator code";
+    if (toggle) toggle.textContent = on ? "Use the 6-digit code instead" : (toggle.dataset.offText ??= toggle.textContent);
+  }
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-recovery-toggle]");
+    if (!t) return;
+    e.preventDefault();
+    const input = document.getElementById(t.dataset.recoveryToggle);
+    t.dataset.offText ??= t.textContent;
+    setRecoveryMode(input, !input.dataset.recovery);
+    input.focus();
+  });
 
   // Sessions use an HttpOnly cookie set by the server; this script never sees or stores a credential.
   async function api(path, opts = {}, retried = false) {
@@ -37,7 +66,7 @@
     const dlg = $("#reauth");
     $("#reauthTotpRow").hidden = !me?.mfaEnabled;
     $("#reauthError").hidden = true;
-    $("#reauthPassword").value = ""; $("#reauthTotp").value = "";
+    $("#reauthPassword").value = ""; setRecoveryMode($("#reauthTotp"), false);
     reauthPending = new Promise((resolve, reject) => {
       const cleanup = () => {
         $("#reauthForm").removeEventListener("submit", onSubmit);
@@ -277,7 +306,6 @@
     },
     async activity() {
       const [ops, act] = await Promise.all([api("/api/ops"), api("/api/activity")]);
-      const when = (t) => t ? esc(new Date(t).toLocaleString()) : "–";
       return `<p class="mbt-eyebrow">Activity</p><h1>Activity and schedule</h1>
         <div class="panel stack"><h2 class="flush">Emergency stop</h2>
           ${ops.emergencyStop.active
@@ -298,6 +326,35 @@
         </tbody></table></div>`;
     },
     async security() {
+      const [codes, sessions] = await Promise.all([
+        me.mfaEnabled ? api("/api/me/recovery-codes") : Promise.resolve(null),
+        api("/api/me/sessions"),
+      ]);
+      const mfaPanel = me.mfaEnabled
+        ? `<p>On. Signing in asks for a 6-digit code from your authenticator app.</p>
+           ${me.mfaCanTurnOff ? "" : `<p class="note">Required for your role, so it cannot be turned off. To move to a new phone or app, replace the authenticator: the current one keeps working until the new one is confirmed.</p>`}
+           <div class="actions actions--flush"><button class="mbt-btn mbt-btn--primary btn-sm" type="button" data-sec="replace">Replace authenticator</button>
+           ${me.mfaCanTurnOff ? `<button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-mfa="disable">Turn off</button>` : ""}</div>`
+        : me.mfaAvailable
+          ? `<p>Off. Turn it on so that signing in also needs a 6-digit code from an authenticator app.</p><div><button class="mbt-btn mbt-btn--primary btn-sm" type="button" data-mfa="enroll">Set up</button></div>`
+          : `<p>Off. The server administrator must set MFA_ENCRYPTION_KEY before two-step verification can be turned on.</p>`;
+      const codesPanel = !me.mfaEnabled ? "" : !codes.available
+        ? `<div class="panel stack"><h2 class="flush">Recovery codes</h2><p class="note">Recovery codes are not available on this server.</p></div>`
+        : `<div class="panel stack"><h2 class="flush">Recovery codes</h2>
+          ${codes.total === 0
+            ? `<p class="alert">You have no recovery codes. If your phone is lost or reset, a recovery code is how you sign in. Create them now and keep them somewhere safe.</p>`
+            : `<p>${codes.remaining} of ${codes.total} unused, created ${when(codes.createdAt)}.</p>${codes.remaining <= 3 ? `<p class="alert">You are running low on recovery codes. Create a new set.</p>` : ""}`}
+          <p class="note">Each code signs in once, in place of the 6-digit code. Creating a new set makes every earlier code stop working.</p>
+          <div><button class="mbt-btn mbt-btn--${codes.total === 0 || codes.remaining <= 3 ? "primary" : "outline"} btn-sm" type="button" data-sec="codes">${codes.total === 0 ? "Create recovery codes" : "Create a new set"}</button></div>
+          <div id="recoveryArea"></div></div>`;
+      const others = sessions.items.filter((x) => !x.current).length;
+      const sessionsPanel = `<div class="panel stack"><h2 class="flush">Signed-in devices</h2>
+        <div class="table-wrap"><table><thead><tr><th>Device</th><th>Last active</th><th>Signed in</th><th>IP address</th><th></th></tr></thead><tbody>
+        ${sessions.items.map((x) => `<tr><td class="${x.current ? "device--current" : ""}">${esc(x.device)}${x.current ? " (this device)" : ""}</td><td>${when(x.lastSeenAt)}</td><td>${when(x.createdAt)}</td><td>${esc(x.ip ?? "–")}</td>
+          <td>${x.current ? "" : `<button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-sec="revoke" data-id="${esc(x.id)}" data-device="${esc(x.device)}">Sign out</button>`}</td></tr>`).join("")}
+        </tbody></table></div>
+        ${others ? `<div><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-sec="revoke-others">Sign out all other devices</button></div>` : `<p class="note">No other devices are signed in.</p>`}
+        <p class="note">To end the session on this device, use Sign out.</p></div>`;
       return `<p class="mbt-eyebrow">Your security</p><h1>Your security</h1>
         <div class="grid-2">
           <form id="passwordForm" class="panel stack">
@@ -311,13 +368,11 @@
           </form>
           <div class="panel stack">
             <h2 class="flush">Two-step verification</h2>
-            ${me.mfaEnabled
-              ? `<p>On. Signing in asks for a 6-digit code from your authenticator app.</p><div><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-mfa="disable">Turn off</button></div>`
-              : me.mfaAvailable
-                ? `<p>Off. Turn it on so that signing in also needs a 6-digit code from an authenticator app.</p><div><button class="mbt-btn mbt-btn--primary btn-sm" type="button" data-mfa="enroll">Set up</button></div>`
-                : `<p>Off. The server administrator must set MFA_ENCRYPTION_KEY before two-step verification can be turned on.</p>`}
+            ${mfaPanel}
             <div id="mfaArea"></div>
           </div>
+          ${codesPanel}
+          ${sessionsPanel}
         </div>`;
     },
   };
@@ -376,6 +431,52 @@
           <p class="secret">${esc(r.secret.match(/.{1,4}/g).join(" "))}</p>
           ${otpLink(r.otpauthUri)}
           <form id="mfaConfirmForm" class="stack"><label class="field">6-digit code<input class="mbt-input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><div><button class="mbt-btn mbt-btn--primary btn-sm" type="submit">Turn on two-step verification</button></div></form>`;
+      }
+      const sec = e.target.closest("[data-sec]");
+      if (sec?.dataset.sec === "replace") {
+        const r = await api("/api/me/mfa/replace/begin", { method: "POST" });
+        $("#mfaArea").innerHTML = `<div class="stack"><p class="note">1. In your authenticator app, add a new entry with this key (choose "enter a setup key"), or tap the button on this iPhone.</p>
+          <p class="secret">${esc(r.secret.match(/.{1,4}/g).join(" "))}</p>
+          ${otpLink(r.otpauthUri)}
+          <p class="note">2. Enter the 6-digit code shown by the <strong>new</strong> entry. Until you do, your current authenticator keeps working. This expires at ${esc(new Date(r.expiresAt).toLocaleTimeString())}.</p>
+          <form id="mfaReplaceForm" class="stack"><input type="hidden" name="pending" value="${esc(r.pending)}">
+            <label class="field">6-digit code from the new entry<input class="mbt-input code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+            <div class="actions actions--flush"><button class="mbt-btn mbt-btn--primary btn-sm" type="submit">Confirm new authenticator</button><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-sec="replace-cancel">Cancel</button></div></form></div>`;
+        $("#mfaArea input[name=code]")?.focus();
+        return;
+      }
+      if (sec?.dataset.sec === "replace-cancel") { $("#mfaArea").innerHTML = `<p class="note">Cancelled. Your current authenticator is unchanged.</p>`; return; }
+      if (sec?.dataset.sec === "codes") {
+        const status = await api("/api/me/recovery-codes");
+        if (status.total > 0 && !confirm("Create a new set of recovery codes? Every code from the current set stops working immediately.")) return;
+        const r = await api("/api/me/recovery-codes", { method: "POST" });
+        await route(); refreshSecurityNotice();
+        $("#recoveryArea").innerHTML = `<div class="stack"><p class="alert">Save these codes now: they are shown only once. Store them in a password manager or print them, away from your phone. Each code works once.</p>
+          <ul class="recovery-codes" aria-label="Recovery codes">${r.codes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+          <div class="actions actions--flush no-print"><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-sec="copy-codes">Copy all</button><button class="mbt-btn mbt-btn--outline btn-sm" type="button" data-sec="print-codes">Print</button><button class="mbt-btn mbt-btn--primary btn-sm" type="button" data-sec="hide-codes">I have saved them</button></div>
+          <p class="note" id="codesCopied" role="status"></p></div>`;
+        return;
+      }
+      if (sec?.dataset.sec === "copy-codes") {
+        const text = [...document.querySelectorAll(".recovery-codes li")].map((li) => li.textContent).join("\n");
+        try { await navigator.clipboard.writeText(`MBT Global Commerce recovery codes\n${text}`); $("#codesCopied").textContent = "Copied. Paste them into your password manager, then clear the clipboard."; }
+        catch { $("#codesCopied").textContent = "Copy is not available here. Select the codes and copy them, or print them."; }
+        return;
+      }
+      if (sec?.dataset.sec === "print-codes") { window.print(); return; }
+      if (sec?.dataset.sec === "hide-codes") { $("#recoveryArea").innerHTML = `<p class="note">The codes are hidden and will not be shown again.</p>`; return; }
+      if (sec?.dataset.sec === "revoke") {
+        if (!confirm(`Sign out ${sec.dataset.device}? That device will need to sign in again.`)) return;
+        await api(`/api/me/sessions/${encodeURIComponent(sec.dataset.id)}/revoke`, { method: "POST" });
+        await route();
+        return;
+      }
+      if (sec?.dataset.sec === "revoke-others") {
+        if (!confirm("Sign out every other device? This device stays signed in.")) return;
+        const r = await api("/api/me/sessions/revoke-others", { method: "POST" });
+        await route();
+        alert(`${r.revoked} device(s) signed out.`);
+        return;
       }
       if (mfa?.dataset.mfa === "disable") {
         if (!confirm("Turn off two-step verification for your account?")) return;
@@ -469,6 +570,15 @@
           if (!$("#authAlt").hidden) { hideAlt(); return start(); }
           me = await api("/api/me"); await route();
         }
+      } catch (err) { alert(err.message); }
+      return;
+    }
+    if (id === "mfaReplaceForm") {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      try {
+        const r = await api("/api/me/mfa/replace/confirm", { method: "POST", body: JSON.stringify({ pending: f.pending, code: String(f.code).trim() }) });
+        $("#mfaArea").innerHTML = `<p class="note">Done. Your new authenticator is active and the old entry no longer works, so you can delete it from the app.${r.otherSessionsSignedOut ? ` ${r.otherSessionsSignedOut} other device(s) were signed out.` : ""}</p>`;
       } catch (err) { alert(err.message); }
       return;
     }
@@ -573,7 +683,23 @@
     $("#login").hidden = true; $("#app").hidden = false;
     $("#whoami").textContent = `${me.displayName} · ${me.role}`;
     document.querySelectorAll("[data-perm]").forEach((el) => (el.hidden = !me.permissions.includes(el.dataset.perm)));
-    route(); refreshBadge(); refreshStop();
+    route(); refreshBadge(); refreshStop(); refreshSecurityNotice();
+  }
+  let recoveryNotice = null;
+  /** A reminder above every page while the account has no (or few) recovery codes. */
+  async function refreshSecurityNotice() {
+    const n = $("#securityNotice");
+    let text = recoveryNotice;
+    recoveryNotice = null;
+    try {
+      if (!text && me?.mfaEnabled) {
+        const c = await api("/api/me/recovery-codes");
+        if (c.available && c.total === 0) text = "You have no recovery codes. Without them, a lost phone could lock you out of this account.";
+        else if (c.available && c.remaining <= 3) text = `Only ${c.remaining} recovery code(s) left.`;
+      }
+    } catch { /* the notice is a convenience */ }
+    n.hidden = !text;
+    n.innerHTML = text ? `${esc(text)} <a class="mbt-link" href="#security">Open Your security</a>` : "";
   }
   function refreshSetupLink() {
     fetch("/api/setup/status", { credentials: "same-origin" }).then((r) => r.json()).then((st) => { $("#setupLink").hidden = !st.needed; }).catch(() => {});
@@ -584,18 +710,25 @@
   $("#loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const totp = $("#totp").value.trim();
-    const body = { email: $("#email").value.trim(), password: $("#password").value, ...(!$("#totpRow").hidden && totp ? { totp } : {}) };
+    const second = $("#totpRow").hidden || !totp ? {} : $("#totp").dataset.recovery ? { recoveryCode: totp } : { totp };
+    const body = { email: $("#email").value.trim(), password: $("#password").value, ...second };
     let res, data;
     try {
       res = await fetch("/api/auth/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       data = await res.json().catch(() => ({}));
     } catch { return loginError("Could not reach the server."); }
     if (res.ok) {
-      $("#password").value = ""; $("#totp").value = ""; $("#totpRow").hidden = true; $("#loginError").hidden = true;
+      $("#password").value = ""; setRecoveryMode($("#totp"), false); $("#totpRow").hidden = true; $("#loginError").hidden = true;
+      if (typeof data.recoveryCodesRemaining === "number") {
+        // Signed in without the phone: go straight to Security to replace the authenticator.
+        recoveryNotice = `You signed in with a recovery code. ${data.recoveryCodesRemaining} unused code(s) remain. If your phone is lost, replace your authenticator below${data.recoveryCodesRemaining <= 3 ? " and create a new set of recovery codes" : ""}.`;
+        location.hash = "#security";
+      }
       return start();
     }
+    if (data.error === "invalid_recovery_code") { $("#totp").value = ""; $("#totp").focus(); return loginError(data.message); }
     if (data.error === "mfa_required") { $("#totpRow").hidden = false; $("#totp").focus(); return loginError(data.message); }
-    if (data.error === "code_reused" || data.error === "invalid_code") { $("#totpRow").hidden = false; $("#totp").value = ""; $("#totp").focus(); return loginError(data.message); }
+    if (data.error === "code_reused" || data.error === "invalid_code") { $("#totpRow").hidden = false; setRecoveryMode($("#totp"), false); $("#totp").focus(); return loginError(data.message); }
     if (res.status === 429) return loginError(`Too many attempts. Try again in ${Math.ceil((data.retryAfterSeconds ?? 60) / 60)} minute(s).`);
     loginError(data.message || "Sign-in failed.");
   });
@@ -683,7 +816,7 @@
     showAlt(`<form data-alt="reset" class="login__form"><p class="login__lead">Choose a new password</p>
       <p class="login__fine">Tip: create the new password in the Passwords app first, then paste it into both boxes.</p>
       ${newPasswordFields("resetPassword", "New password (12 characters or more)")}
-      ${info.mfaRequired ? field("resetTotp", "Authenticator code", `${CODE_ATTRS} required`) : ""}
+      ${info.mfaRequired ? `${field("resetTotp", "Authenticator code", `${CODE_ATTRS} required`).replace('for="resetTotp"', 'for="resetTotp" id="resetTotpLabel"')}<button type="button" class="login__link link-btn" data-recovery-toggle="resetTotp" data-label="resetTotpLabel">Lost your phone? Use a recovery code</button>` : ""}
       <button class="mbt-btn mbt-btn--gold" type="submit">Save new password</button><p class="login__error" role="alert" hidden></p>${back}</form>`);
   }
   async function showMfaEnrolment() {

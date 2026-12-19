@@ -130,3 +130,11 @@ td:first-child, .status { white-space: nowrap; }
 .show-pw { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--mbt-charcoal-500); cursor: pointer; }
 .show-pw input { width: 18px; height: 18px; accent-color: var(--mbt-gold-500); }
 .show-pw--on-dark { color: var(--mbt-muted-on-dark); }
+
+/* Your security */
+.link-btn { background: none; border: 0; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; justify-self: start; text-align: left; }
+.recovery-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--mbt-space-2); list-style: none; padding: 0; margin: 0; }
+.recovery-codes li { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: .02em; white-space: nowrap; font-size: 15px; background: var(--mbt-ivory-200); padding: var(--mbt-space-2) var(--mbt-space-3); text-align: center; }
+.device--current { font-weight: 600; }
+@media (max-width: 480px) { .recovery-codes { grid-template-columns: 1fr; } }
+@media print { .sidebar, .tabbar, .stop-banner, #securityNotice, .no-print { display: none !important; } }
