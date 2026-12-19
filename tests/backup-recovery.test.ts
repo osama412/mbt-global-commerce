@@ -50,6 +50,8 @@ async function business(db: Db) {
   await db.query("INSERT INTO marketplace_accounts (channel, seller_id, credentials_ref) VALUES ('amazon', 'A1DRILL', 'railway:AMAZON_SP_API')");
   const job = await f.repos.ops.claimJob("daily-summary", "daily:2026-12-19", T0.toISOString());
   await f.repos.ops.finishJob(job!, "succeeded", "Email sent.", new Date(T0.getTime() + 2000).toISOString());
+  // Send the batched approval email now, while the database is open, instead of from a timer after the test closes it.
+  await f.notifier.flushApprovals();
   now = new Date(T0.getTime() + 60_000);
   return { f, secret, recoveryCodes: recovery.codes as string[] };
 }
@@ -190,18 +192,22 @@ describe("3. wrong passphrases, damaged and tampered files are refused, and noth
     const bad: [string, Buffer, string, RegExp][] = [
       ["wrong passphrase", good, "a-completely-different-passphrase", /Wrong passphrase/],
       ["passphrase off by one character", good, PASS.slice(0, -1) + "X", /Wrong passphrase/],
+      // Format 2 layout: magic(8) kdf(1) log2N(1) r(1) p(1) salt(16) iv(12) tag(16) ciphertext.
       ["header changed", flip(3), PASS, /Not an MBT backup/],
-      ["salt changed", flip(8), PASS, /Wrong passphrase, or the backup file is damaged/],
-      ["iv changed", flip(8 + 16), PASS, /damaged/],
-      ["authentication tag changed", flip(8 + 16 + 12), PASS, /damaged/],
-      ["first encrypted byte changed", flip(8 + 16 + 12 + 16), PASS, /damaged/],
+      ["key-derivation id changed", flip(8), PASS, /Unsupported backup settings, or the backup file is damaged/],
+      ["key-derivation cost lowered (2^17 to 2^16)", flip(9), PASS, /damaged/],
+      ["key-derivation cost raised past the limit", (() => { const b = Buffer.from(good); b[9] = 30; return b; })(), PASS, /Unsupported backup settings/],
+      ["salt changed", flip(12), PASS, /Wrong passphrase, or the backup file is damaged/],
+      ["iv changed", flip(12 + 16), PASS, /damaged/],
+      ["authentication tag changed", flip(12 + 16 + 12), PASS, /damaged/],
+      ["first encrypted byte changed", flip(12 + 16 + 12 + 16), PASS, /damaged/],
       ["middle byte changed", flip(Math.floor(good.length / 2)), PASS, /damaged/],
       ["last byte changed", flip(good.length - 1), PASS, /damaged/],
       ["cut short by one byte", good.subarray(0, good.length - 1), PASS, /damaged/],
       ["cut in half", good.subarray(0, Math.floor(good.length / 2)), PASS, /damaged/],
       ["header only", good.subarray(0, 52), PASS, /damaged/],
       ["extra byte appended", Buffer.concat([good, Buffer.from([0])]), PASS, /damaged/],
-      ["two backups spliced together", Buffer.concat([good.subarray(0, 52), other.subarray(52)]), PASS, /damaged/],
+      ["two backups spliced together", Buffer.concat([good.subarray(0, 56), other.subarray(56)]), PASS, /damaged/],
       ["empty file", Buffer.alloc(0), PASS, /Not an MBT backup/],
       ["random bytes", randomBytes(4096), PASS, /Not an MBT backup/],
       ["a different kind of file", Buffer.from("%PDF-1.7\n..."), PASS, /Not an MBT backup/],
@@ -257,8 +263,9 @@ describe("4. encryption and what a backup contains", () => {
     const source = await pgliteDb(); await migrate(source);
     const { secret, recoveryCodes } = await business(source);
     const a = (await createBackup(source, PASS, T0)).bytes, b = (await createBackup(source, PASS, T0)).bytes;
-    expect(a.subarray(0, 8).toString()).toBe("MBTBAK1\n"); // the only plain bytes: format name, then salt(16) iv(12) tag(16)
-    expect(a.subarray(8, 36).equals(b.subarray(8, 36))).toBe(false); // new salt and iv every time
+    expect(a.subarray(0, 8).toString()).toBe("MBTBAK2\n"); // the only plain bytes: format name, key settings, then salt(16) iv(12) tag(16)
+    expect([...a.subarray(8, 12)]).toEqual([1, 17, 8, 1]); // scrypt, N = 2^17, r = 8, p = 1
+    expect(a.subarray(12, 40).equals(b.subarray(12, 40))).toBe(false); // new salt and iv every time
     expect(a.equals(b)).toBe(false);
     const raw = a.toString("latin1");
     for (const s of [EMAILS.owner, "owner@", "DEMO-1001", "Silk scarf", "auth.login", "approval.", "railway:AMAZON", "scrypt$"]) expect(raw).not.toContain(s);

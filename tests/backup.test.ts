@@ -22,7 +22,7 @@ describe("encrypted backups", () => {
 
     const file = await createBackup(db, PASS, new Date("2026-12-14T03:00:00Z"));
     expect(file.filename).toBe("mbt-backup-2026-12-14-03-00.mbtbak");
-    expect(file.bytes.subarray(0, 8).toString()).toBe("MBTBAK1\n");
+    expect(file.bytes.subarray(0, 8).toString()).toBe("MBTBAK2\n");
     expect(file.bytes.toString("latin1")).not.toMatch(/DEMO-1001|test\.event|owner@test/); // encrypted, not just compressed
     expect(file.rows).toEqual(before);
 

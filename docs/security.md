@@ -142,7 +142,17 @@ If the stop flag cannot be read, the system treats itself as stopped. Every chan
 ## Backups
 `BACKUP_PASSPHRASE` turns on a nightly encrypted backup (AES-256-GCM, scrypt-derived key, random salt) emailed
 to the owner, and an owner-only download (step-up, audited). Sessions, login tokens and rate-limit counters
-are not included, and neither are recovery codes: after a restore, create a new set. Restore with `npm run db:restore`. The full pre-deployment review is in
+are not included, and neither are recovery codes: after a restore, create a new set. Restore with `npm run db:restore`.
+
+Backup file formats (both readable by every later version; new backups always use the newest):
+
+| Format | Header | Key derivation |
+|---|---|---|
+| 1 (`MBTBAK1`) | salt, iv, tag | scrypt N=2^15, r=8, p=1 |
+| 2 (`MBTBAK2`, current) | key settings, salt, iv, tag; the whole header is authenticated, so the settings cannot be lowered | scrypt N=2^17, r=8, p=1 (128 MiB) |
+
+A file may ask for at most N=2^18, r=8, p=4 when it is read, so a crafted header cannot demand unbounded memory.
+`npm run backup:verify` shows each file's format. The full pre-deployment review is in
 [`security-review.md`](security-review.md).
 
 ## Audit
