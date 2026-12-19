@@ -16,8 +16,27 @@ export const BACKUP_TABLES = [
   "marketplace_accounts", "audit_log", "api_tokens", "product_demand", "ops_flags", "job_runs",
 ] as const;
 
-const MAGIC = Buffer.from("MBTBAK1\n");
-const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+/**
+ * File formats. Both stay readable for ever; new backups are always written in the newest.
+ *
+ * Format 1 ("MBTBAK1\n"): salt(16) iv(12) tag(16) ciphertext. Key: scrypt N=2^15, r=8, p=1 (fixed).
+ *   Associated data: the 8-byte magic.
+ * Format 2 ("MBTBAK2\n"): kdf(1)=1 (scrypt) log2N(1) r(1) p(1) salt(16) iv(12) tag(16) ciphertext.
+ *   The key-derivation settings travel in the header, and the whole header up to the tag (magic, settings,
+ *   salt, iv) is authenticated, so the settings cannot be lowered without the file being refused.
+ */
+const MAGIC_V1 = Buffer.from("MBTBAK1\n");
+const MAGIC_V2 = Buffer.from("MBTBAK2\n");
+const SCRYPT_V1 = { N: 2 ** 15, r: 8, p: 1 };
+/** Current setting for new backups: scrypt N=2^17, r=8, p=1 (128 MiB, OWASP's recommended minimum for scrypt). */
+export const BACKUP_KDF = { log2N: 17, r: 8, p: 1 } as const;
+/** What a file may ask for when it is read: bounded, so a crafted header cannot demand unbounded memory or time. */
+const KDF_LIMITS = { log2N: [15, 18], r: [8, 8], p: [1, 4] } as const;
+const KDF_SCRYPT = 1;
+
+function scryptKey(passphrase: string, salt: Buffer, s: { N: number; r: number; p: number }): Buffer {
+  return scryptSync(passphrase, salt, 32, { ...s, maxmem: 128 * s.N * s.r * 2 + 1024 * 1024 });
+}
 
 export function backupPassphraseProblem(p: string | undefined): string | null {
   if (!p) return null;
@@ -32,24 +51,52 @@ interface BackupBody {
   tables: Record<string, unknown[]>;
 }
 
-function encrypt(plain: Buffer, passphrase: string): Buffer {
+function encrypt(plain: Buffer, passphrase: string, kdf: { log2N: number; r: number; p: number } = BACKUP_KDF): Buffer {
   const salt = randomBytes(16), iv = randomBytes(12);
-  const key = scryptSync(passphrase, salt, 32, SCRYPT);
-  const c = createCipheriv("aes-256-gcm", key, iv);
-  c.setAAD(MAGIC);
+  const header = Buffer.concat([MAGIC_V2, Buffer.from([KDF_SCRYPT, kdf.log2N, kdf.r, kdf.p]), salt, iv]);
+  const c = createCipheriv("aes-256-gcm", scryptKey(passphrase, salt, { N: 2 ** kdf.log2N, r: kdf.r, p: kdf.p }), iv);
+  c.setAAD(header);
   const ct = Buffer.concat([c.update(plain), c.final()]);
-  return Buffer.concat([MAGIC, salt, iv, c.getAuthTag(), ct]);
+  return Buffer.concat([header, c.getAuthTag(), ct]);
+}
+
+/** The file's format and key-derivation settings, read from its header without the passphrase. */
+export function backupFormat(file: Buffer): { version: 1 | 2; kdf: string } {
+  const magic = file.subarray(0, 8);
+  if (magic.equals(MAGIC_V1)) return { version: 1, kdf: "scrypt N=2^15 r=8 p=1" };
+  if (magic.equals(MAGIC_V2) && file.length >= 12) return { version: 2, kdf: `scrypt N=2^${file[9]} r=${file[10]} p=${file[11]}` };
+  throw new Error("Not an MBT backup file.");
 }
 
 function decrypt(file: Buffer, passphrase: string): Buffer {
-  if (!file.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error("Not an MBT backup file.");
-  let o = MAGIC.length;
-  const salt = file.subarray(o, (o += 16)), iv = file.subarray(o, (o += 12)), tag = file.subarray(o, (o += 16));
-  const d = createDecipheriv("aes-256-gcm", scryptSync(passphrase, salt, 32, SCRYPT), iv);
-  d.setAAD(MAGIC);
-  d.setAuthTag(tag);
-  try { return Buffer.concat([d.update(file.subarray(o)), d.final()]); }
-  catch { throw new Error("Wrong passphrase, or the backup file is damaged."); }
+  const magic = file.subarray(0, 8);
+  let key: Buffer, aad: Buffer, o: number;
+  if (magic.equals(MAGIC_V1)) {
+    o = 8;
+    const salt = file.subarray(o, (o += 16));
+    key = scryptKey(passphrase, salt, SCRYPT_V1);
+    aad = MAGIC_V1;
+  } else if (magic.equals(MAGIC_V2)) {
+    if (file.length < 8 + 4 + 16 + 12 + 16) throw new Error("Wrong passphrase, or the backup file is damaged.");
+    const [kdf, log2N, r, p] = [file[8]!, file[9]!, file[10]!, file[11]!];
+    const within = (v: number, [lo, hi]: readonly [number, number]) => v >= lo && v <= hi;
+    if (kdf !== KDF_SCRYPT || !within(log2N, KDF_LIMITS.log2N) || !within(r, KDF_LIMITS.r) || !within(p, KDF_LIMITS.p)) {
+      throw new Error("Unsupported backup settings, or the backup file is damaged.");
+    }
+    o = 12;
+    const salt = file.subarray(o, (o += 16));
+    key = scryptKey(passphrase, salt, { N: 2 ** log2N, r, p });
+    aad = file.subarray(0, o + 12);
+  } else {
+    throw new Error("Not an MBT backup file.");
+  }
+  const iv = file.subarray(o, (o += 12)), tag = file.subarray(o, (o += 16));
+  try {
+    const d = createDecipheriv("aes-256-gcm", key, iv);
+    d.setAAD(aad);
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(file.subarray(o)), d.final()]);
+  } catch { throw new Error("Wrong passphrase, or the backup file is damaged."); }
 }
 
 export interface BackupFile { filename: string; bytes: Buffer; rows: Record<string, number>; createdAt: string }

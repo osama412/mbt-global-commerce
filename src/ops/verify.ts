@@ -2,7 +2,7 @@ import { AuditLog } from "../core/audit.js";
 import { loadMigrations, migrate } from "../db/migrate.js";
 import { postgresRepositories } from "../db/postgres.js";
 import { pgliteDb } from "../db/sql.js";
-import { BACKUP_TABLES, readBackup, restoreBackup } from "./backup.js";
+import { BACKUP_TABLES, backupFormat, readBackup, restoreBackup } from "./backup.js";
 
 /**
  * Check a backup file without touching any real database: decrypt it, restore it into a temporary
@@ -39,7 +39,8 @@ export async function verifyBackup(file: Buffer, passphrase: string, migrationsD
   }
   result.createdAt = body.createdAt;
   result.migrations = body.migrations;
-  checks.push({ name: "Decrypt", ok: true, detail: "The passphrase is right and the file is intact (AES-256-GCM authentication passed)." });
+  const format = backupFormat(file);
+  checks.push({ name: "Decrypt", ok: true, detail: `The passphrase is right and the file is intact (AES-256-GCM authentication passed; format ${format.version}, key from ${format.kdf}).` });
 
   const known = loadMigrations(migrationsDir);
   const unknown = body.migrations.filter((v) => !known.some((m) => m.version === v));
