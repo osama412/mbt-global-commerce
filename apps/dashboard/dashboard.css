@@ -127,3 +127,6 @@ td:first-child, .status { white-space: nowrap; }
 .stop-btn:hover { filter: brightness(1.1); }
 .stop-banner { background: var(--mbt-danger); color: var(--mbt-ivory-50); padding: 12px 14px; margin-bottom: var(--mbt-space-4); font-size: 14px; }
 .stop-banner .mbt-link { color: var(--mbt-ivory-50); }
+.show-pw { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--mbt-charcoal-500); cursor: pointer; }
+.show-pw input { width: 18px; height: 18px; accent-color: var(--mbt-gold-500); }
+.show-pw--on-dark { color: var(--mbt-muted-on-dark); }

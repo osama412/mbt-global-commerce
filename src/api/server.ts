@@ -1,4 +1,5 @@
 import { emailStartupReport } from "../notify/email.js";
+import { ownerStatusReport } from "../auth/diagnostics.js";
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import type { Context } from "hono";
@@ -116,6 +117,10 @@ serve({ fetch: app.fetch, port, hostname }, () => {
 });
 // Email diagnosis in the deploy log: the key's shape (never the key) and whether Resend accepts it. Sends no email.
 void emailStartupReport(rt.mailer).then((lines) => lines.forEach((l) => console.log(l))).catch(() => undefined);
+// Sign-in diagnosis in the deploy log: owner account status and the latest sign-in events. Read-only.
+void Promise.all([rt.repos.users.list(), rt.audit.list(200)])
+  .then(([users, events]) => ownerStatusReport(users, events, new Date()).forEach((l) => console.log(l)))
+  .catch(() => console.warn("Owner account status could not be read."));
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => { scheduler.stopTimer(); void rt.close().finally(() => process.exit(0)); });
