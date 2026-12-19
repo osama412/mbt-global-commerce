@@ -56,7 +56,7 @@ export function buildRuntime(db: Db, env: NodeJS.ProcessEnv, now: () => Date = (
     db, repos, audit, mailer, notifier, llm, emergencyStop,
     approvals: new ApprovalService({ repo: repos.approvals, audit, now, isStopped, onRequested: (r) => notifier.approvalRequested(r) }),
     auth: new AuthService({
-      users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens,
+      users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens, recoveryCodes: repos.recoveryCodes,
       notify: notifier, audit, mfaKey: parseKey(env.MFA_ENCRYPTION_KEY), now,
       setupToken: env.OWNER_SETUP_TOKEN?.trim() || undefined,
       generateSetupCodes: env.NODE_ENV !== "production",

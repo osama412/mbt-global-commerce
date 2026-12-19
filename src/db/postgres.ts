@@ -8,7 +8,7 @@ import type {
   ApiTokenRecord, ApiTokenRepository, ApprovalPatch, ApprovalRepository, AuditRepository, CommerceRepository,
   NewUser, ProductFilter, RateLimitRepository, Repositories, SessionRecord, SessionRepository, UserPatch, UserRecord, UserRepository,
   AiRunRecord, AiUsageRepository, AiUsageTotals, OneTimePurpose, OneTimeTokenRecord, OneTimeTokenRepository, WebhookRepository,
-  EmergencyStopState, JobRunRecord, JobStatus, OpsRepository,
+  EmergencyStopState, JobRunRecord, JobStatus, OpsRepository, RecoveryCodeRepository, RecoveryCodeStatus,
 } from "./repositories.js";
 import type { Db, Queryable } from "./sql.js";
 
@@ -480,6 +480,60 @@ export class PostgresSessions implements SessionRepository {
     );
     return rows.length;
   }
+  async listActiveForUser(userId: string, now: string) {
+    if (!UUID.test(userId)) return [];
+    const rows = await this.q.query(
+      "SELECT * FROM sessions WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > $2 ORDER BY last_seen_at DESC, created_at DESC, id_hash",
+      [userId, now],
+    );
+    return rows.map(toSession);
+  }
+}
+
+export class PostgresRecoveryCodes implements RecoveryCodeRepository {
+  constructor(private readonly db: Db) {}
+  async replaceForUser(userId: string, codeHashes: string[], at: string) {
+    return this.db.transaction(async (tx) => {
+      // Lock the user's row so two concurrent regenerations cannot both leave a live set.
+      await tx.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      const revoked = await tx.query(
+        "UPDATE recovery_codes SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL RETURNING used_at",
+        [userId, at],
+      );
+      for (const h of codeHashes) {
+        await tx.query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, $3)", [userId, h, at]);
+      }
+      return revoked.filter((r) => r.used_at == null).length;
+    });
+  }
+  async consume(userId: string, codeHash: string, at: string) {
+    if (!UUID.test(userId)) return false;
+    const rows = await this.db.query(
+      "UPDATE recovery_codes SET used_at = $3 WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL AND revoked_at IS NULL RETURNING id",
+      [userId, codeHash, at],
+    );
+    return rows.length === 1;
+  }
+  async status(userId: string): Promise<RecoveryCodeStatus> {
+    if (!UUID.test(userId)) return { remaining: 0, total: 0, createdAt: null };
+    const [r] = await this.db.query<Row>(
+      `WITH cur AS (SELECT max(created_at) AS at FROM recovery_codes WHERE user_id = $1 AND revoked_at IS NULL)
+       SELECT cur.at AS created_at, count(c.id)::int AS total, count(c.id) FILTER (WHERE c.used_at IS NULL)::int AS remaining
+         FROM cur LEFT JOIN recovery_codes c ON c.user_id = $1 AND c.revoked_at IS NULL AND c.created_at = cur.at
+        GROUP BY cur.at`,
+      [userId],
+    );
+    if (!r || r.created_at == null) return { remaining: 0, total: 0, createdAt: null };
+    return { remaining: num(r.remaining), total: num(r.total), createdAt: iso(r.created_at) };
+  }
+  async revokeAllForUser(userId: string, at: string) {
+    if (!UUID.test(userId)) return 0;
+    const rows = await this.db.query(
+      "UPDATE recovery_codes SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL RETURNING used_at",
+      [userId, at],
+    );
+    return rows.filter((r) => r.used_at == null).length;
+  }
 }
 
 function toToken(r: Row): ApiTokenRecord {
@@ -678,5 +732,6 @@ export function postgresRepositories(db: Db): Repositories {
     aiUsage: new PostgresAiUsage(db),
     webhooks: new PostgresWebhooks(db),
     ops: new PostgresOps(db),
+    recoveryCodes: new PostgresRecoveryCodes(db),
   };
 }

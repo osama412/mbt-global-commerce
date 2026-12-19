@@ -59,7 +59,7 @@ export async function makeApp(opts: FixtureOptions = {}) {
   const approvals = new ApprovalService({ repo: repos.approvals, audit, now, isStopped: () => emergencyStop.isActive(), onRequested: (r) => notifier.approvalRequested(r) });
   const scheduler = new Scheduler({ ops: repos.ops, stop: emergencyStop, jobs: opts.jobs ?? [], now });
   const auth = new AuthService({
-    users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens, notify: notifier,
+    users: repos.users, sessions: repos.sessions, apiTokens: repos.apiTokens, oneTimeTokens: repos.oneTimeTokens, recoveryCodes: repos.recoveryCodes, notify: notifier,
     audit, mfaKey: MFA_KEY, now, ...opts.setup,
     // Most suites test other things; mandatory two-step verification has its own tests (opts.auth overrides).
     config: { scrypt: TEST_SCRYPT, mfaRequiredRoles: [], ...opts.auth },

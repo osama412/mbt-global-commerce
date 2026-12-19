@@ -29,21 +29,53 @@ afterwards setup closes and the dashboard reminds the owner to delete the variab
 - 256-bit random id in a cookie: `__Host-mbt_session`, `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Only its SHA-256 is stored.
 - Ends after 30 minutes idle or 12 hours in total. Sign-out revokes the session server-side.
 - A password change signs out other sessions. A role change or deactivation signs out every session at once.
+- **Your security → Signed-in devices** lists your own live sessions (device, IP address, last active), with this
+  device marked. You can sign out any other device, or all of them at once. Each row has an opaque reference,
+  never the cookie or its stored hash. The current session can't be ended from that list: use **Sign out**, so
+  a stray tap can't lock you out.
 
 ## Step-up re-authentication
-Approving or rejecting requests, managing users and turning off two-step verification need a password
-(and code) check within the last 10 minutes. The dashboard asks for it in place and then retries the action.
+Approving or rejecting requests, managing users, replacing the authenticator, creating recovery codes and
+signing out devices need a password (and code) check within the last 10 minutes. A recovery code can stand in
+for the 6-digit code there (it is used up). The dashboard asks for it in place and then retries the action.
 
 ## Two-step verification (TOTP, RFC 6238)
 - Works with any authenticator app. The secret is encrypted at rest with AES-256-GCM, keyed by `MFA_ENCRYPTION_KEY`, which never goes in the database.
 - One step of clock drift is allowed. A code can't be used twice.
 - **Mandatory for owners and managers** (`mfaRequiredRoles`). Until they enrol, every API call except
   enrolment, sign-out and `/api/me` answers `403 mfa_enrollment_required`, and they can't turn it off for themselves.
-- An owner can turn it off for a user who lost their device.
+- The dashboard does not offer **Turn off** to those roles, and the server refuses it (`409 mfa_required`), even
+  through the user-management route. Enrolment can't overwrite a working authenticator either.
+- An owner can reset it for another user who lost their device. That person's recovery codes stop working, other
+  sessions end, and they get an email. They set it up again at their next sign-in.
+
+### Replacing the authenticator (new phone or app)
+**Your security → Replace authenticator** creates a new secret and gives it to the browser sealed
+(AES-256-GCM, bound to your account and this session, valid for 10 minutes). Nothing is stored until you enter a
+code from the new entry, so your current authenticator keeps working the whole time. On confirmation the secret is
+swapped in one update, other devices are signed out, the event is audited, and you get an email. Two-step
+verification is never off at any point.
+
+### Recovery codes
+- **Your security → Create recovery codes** makes 10 single-use codes: 16 characters from an alphabet without
+  look-alikes (0/O, 1/I/L), shown as `XXXX-XXXX-XXXX-XXXX`, about 79 bits each.
+- They are shown once. Only an HMAC-SHA256 of each code is stored (`recovery_codes`), keyed with a key derived
+  from `MFA_ENCRYPTION_KEY` and bound to the user, so the table alone can't be used to sign in.
+- On the sign-in page, **Lost your phone? Use a recovery code** takes one in place of the 6-digit code (spaces,
+  dashes and letter case don't matter). Each code works once, even when two attempts arrive together. A wrong code
+  counts toward the 5-attempt lock. A recovery code also works for step-up and for a password-reset link.
+- **Create a new set** revokes every unused code from the old set in the same transaction. Rows are marked used
+  or revoked, never deleted.
+- A reminder appears above every page while you have no codes, or 3 or fewer.
 
 ## Alerts
 Lockouts, password changes, completed owner setup, emergency stop changes and AI budget warnings are emailed to the owners
-(or `ALERT_EMAILS`). Email failures never block sign-in.
+(or `ALERT_EMAILS`). Security changes go to the account's own address:
+- two-step verification turned on, reset by an owner, or its authenticator replaced;
+- recovery codes created, or one used to sign in (with the number left);
+- one device, or all other devices, signed out.
+
+These emails never contain codes, secrets or session references. Email failures never block sign-in.
 
 ## Webhooks
 `POST /webhooks/shopify` is outside `/api` (no cookies). Each delivery must carry a valid
@@ -88,7 +120,7 @@ If the stop flag cannot be read, the system treats itself as stopped. Every chan
 ## Backups
 `BACKUP_PASSPHRASE` turns on a nightly encrypted backup (AES-256-GCM, scrypt-derived key, random salt) emailed
 to the owner, and an owner-only download (step-up, audited). Sessions, login tokens and rate-limit counters
-are not included. Restore with `npm run db:restore`. The full pre-deployment review is in
+are not included, and neither are recovery codes: after a restore, create a new set. Restore with `npm run db:restore`. The full pre-deployment review is in
 [`security-review.md`](security-review.md).
 
 ## Audit

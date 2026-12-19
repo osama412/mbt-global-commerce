@@ -205,6 +205,8 @@ export function createApp(deps: AppDeps) {
     email: z.string().trim().toLowerCase().email().max(254),
     password: z.string().min(1).max(256),
     totp: z.string().regex(/^\d{6}$/).optional(),
+    /** Instead of the 6-digit code, when the phone is not available. */
+    recoveryCode: z.string().trim().min(16).max(40).optional(),
   });
   app.post("/api/auth/login", async (c) => {
     const ip = clientIp(c);
@@ -214,15 +216,19 @@ export function createApp(deps: AppDeps) {
     const byEmail = await deps.limiter.check(rules.loginEmail, body.email);
     applyHeaders(c, byEmail.remaining < byIp.remaining ? byEmail : byIp, byEmail.remaining < byIp.remaining ? rules.loginEmail : rules.loginIp);
     if (!byEmail.allowed) return tooMany(c, byEmail);
-    const r = await deps.auth.login({ email: body.email, password: body.password, totp: body.totp, ip, userAgent: c.req.header("user-agent") ?? null });
+    const r = await deps.auth.login({ email: body.email, password: body.password, totp: body.totp, recoveryCode: body.recoveryCode, ip, userAgent: c.req.header("user-agent") ?? null });
     if (!r.ok) {
       if (r.reason === "mfa_required") return c.json({ error: "mfa_required", message: "Enter the 6-digit code from your authenticator app." }, 401);
       if (r.reason === "code_reused") return c.json({ error: "code_reused", message: "That code was already used. Wait for the next code to appear (up to 30 seconds), then enter it." }, 401);
+      if (r.reason === "invalid_recovery_code") return c.json({ error: "invalid_recovery_code", message: "That recovery code is not valid. Each code works once, and creating a new set replaces the old one." }, 401);
       if (r.reason === "invalid_code") return c.json({ error: "invalid_code", message: "That 6-digit code is not valid. Use the newest code from your MBT authenticator entry." }, 401);
       return c.json({ error: "invalid_credentials", message: "Email or password is incorrect, or the account is temporarily locked." }, 401);
     }
     setSessionCookie(c, r.sessionToken);
-    return c.json({ user: r.user, mfaEnrolmentRequired: deps.auth.mfaEnrolmentRequired((await deps.repos.users.findById(r.user.id))!) });
+    return c.json({
+      user: r.user, mfaEnrolmentRequired: deps.auth.mfaEnrolmentRequired((await deps.repos.users.findById(r.user.id))!),
+      ...(r.recoveryCodesRemaining !== undefined ? { recoveryCodesRemaining: r.recoveryCodesRemaining } : {}),
+    });
   });
 
   const setSessionCookie = (c: Context, token: string) => setCookie(c, COOKIE, token, {
@@ -240,6 +246,8 @@ export function createApp(deps: AppDeps) {
   };
   const Email = z.string().trim().toLowerCase().email().max(254);
   const Totp = z.string().regex(/^\d{6}$/);
+  /** The 6-digit code, or a recovery code (16 letters and digits, dashes and spaces allowed). */
+  const SecondFactor = z.string().trim().refine((v) => /^\d{6}$/.test(v) || /^[A-Za-z0-9 -]{16,40}$/.test(v), "Enter the 6-digit code or a recovery code");
 
   app.post("/api/auth/password-reset/request", async (c) => {
     const limited = await publicLimit(c);
@@ -260,7 +268,7 @@ export function createApp(deps: AppDeps) {
   app.post("/api/auth/password-reset/confirm", async (c) => {
     const limited = await publicLimit(c);
     if (limited) return limited;
-    const b = await json(c, z.object({ token: ResetToken, newPassword: z.string().min(1).max(256), totp: Totp.optional() }));
+    const b = await json(c, z.object({ token: ResetToken, newPassword: z.string().min(1).max(256), totp: SecondFactor.optional() }));
     await deps.auth.completePasswordReset({ token: b.token, newPassword: b.newPassword, totp: b.totp, ip: clientIp(c) });
     return c.json({ ok: true });
   });
@@ -352,6 +360,7 @@ export function createApp(deps: AppDeps) {
       id: p.id, role: p.role, displayName: p.displayName, authMethod: a.method,
       email: a.method === "session" ? a.ctx.user.email : null,
       mfaEnabled: a.method === "session" ? a.ctx.user.mfaEnabled : false,
+      mfaCanTurnOff: a.method === "session" ? deps.auth.canTurnOffOwnMfa(a.ctx.user) : false,
       mfaAvailable: deps.auth.mfaAvailable,
       mfaEnrolmentRequired: a.method === "session" ? deps.auth.mfaEnrolmentRequired(a.ctx.user) : false,
       recentlyAuthenticated: a.method === "session" ? deps.auth.isRecentlyAuthenticated(a.ctx.session) : false,
@@ -363,7 +372,7 @@ export function createApp(deps: AppDeps) {
     deleteCookie(c, COOKIE, { path: "/", secure });
     return c.json({ ok: true });
   });
-  const Reauth = z.object({ password: z.string().min(1).max(256), totp: z.string().regex(/^\d{6}$/).optional() });
+  const Reauth = z.object({ password: z.string().min(1).max(256), totp: SecondFactor.optional() });
   app.post("/api/auth/reauth", limit("sensitive"), async (c) => {
     const b = await json(c, Reauth);
     await deps.auth.reauthenticate(sessionCtx(c), b.password, b.totp);
@@ -383,6 +392,27 @@ export function createApp(deps: AppDeps) {
   });
   app.post("/api/me/mfa/disable", limit("sensitive"), recentAuth, async (c) => {
     await deps.auth.disableMfa(sessionCtx(c));
+    return c.json({ ok: true });
+  });
+
+  // ---- your security: replace authenticator, recovery codes, signed-in devices.
+  // Self-service for any signed-in person (never an API token); every change needs a recent identity check.
+  app.post("/api/me/mfa/replace/begin", limit("sensitive"), recentAuth, async (c) => c.json(await deps.auth.beginMfaReplacement(sessionCtx(c))));
+  app.post("/api/me/mfa/replace/confirm", limit("sensitive"), recentAuth, async (c) => {
+    const b = await json(c, z.object({ pending: z.string().min(20).max(400), code: Totp }));
+    return c.json(await deps.auth.confirmMfaReplacement(sessionCtx(c), b.pending, b.code));
+  });
+  app.get("/api/me/recovery-codes", async (c) => c.json(await deps.auth.recoveryCodeStatus(sessionCtx(c))));
+  app.post("/api/me/recovery-codes", limit("sensitive"), recentAuth, async (c) => {
+    const r = await deps.auth.generateRecoveryCodes(sessionCtx(c));
+    return c.json({ codes: r.codes, createdAt: r.createdAt, previousRevoked: r.previousRevoked }, 201);
+  });
+  app.get("/api/me/sessions", async (c) => c.json({ items: await deps.auth.listSessions(sessionCtx(c)) }));
+  app.post("/api/me/sessions/revoke-others", limit("sensitive"), recentAuth, async (c) =>
+    c.json({ revoked: await deps.auth.revokeOtherSessions(sessionCtx(c)) }));
+  app.post("/api/me/sessions/:id/revoke", limit("sensitive"), recentAuth, async (c) => {
+    const id = z.string().regex(/^[0-9a-f]{32}$/).parse(c.req.param("id"));
+    await deps.auth.revokeSession(sessionCtx(c), id);
     return c.json({ ok: true });
   });
 

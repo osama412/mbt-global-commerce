@@ -11,7 +11,7 @@ import {
   type CommerceRepository, type NewUser, type ProductFilter, type RateLimitRepository, type Repositories,
   type SessionRecord, type SessionRepository, type UserPatch, type UserRecord, type UserRepository,
   type AiRunRecord, type AiUsageRepository, type AiUsageTotals, type OneTimePurpose, type OneTimeTokenRecord,
-  type OneTimeTokenRepository, type WebhookRepository,
+  type OneTimeTokenRepository, type WebhookRepository, type RecoveryCodeRepository, type RecoveryCodeStatus,
   type EmergencyStopState, type JobRunRecord, type JobStatus, type OpsRepository,
 } from "./repositories.js";
 
@@ -228,6 +228,51 @@ export class MemorySessions implements SessionRepository {
     }
     return n;
   }
+  async listActiveForUser(userId: string, now: string) {
+    const t = Date.parse(now);
+    return [...this.items.values()]
+      .filter((s) => s.userId === userId && !s.revokedAt && Date.parse(s.expiresAt) > t)
+      .sort((a, b) => cmp(b.lastSeenAt, a.lastSeenAt) || cmp(b.createdAt, a.createdAt) || cmp(a.idHash, b.idHash))
+      .map((s) => ({ ...s }));
+  }
+}
+
+interface MemoryRecoveryCode { id: number; userId: string; codeHash: string; createdAt: string; usedAt: string | null; revokedAt: string | null }
+
+export class MemoryRecoveryCodes implements RecoveryCodeRepository {
+  private items: MemoryRecoveryCode[] = [];
+  private seq = 0;
+  private readonly lock = new Mutex();
+  async replaceForUser(userId: string, codeHashes: string[], at: string) {
+    return this.lock.run(async () => {
+      const seen = new Set(this.items.filter((c) => c.userId === userId).map((c) => c.codeHash));
+      if (new Set(codeHashes).size !== codeHashes.length || codeHashes.some((h) => seen.has(h))) throw new Error("duplicate key: recovery code");
+      const n = await this.revokeLive(userId, at);
+      for (const codeHash of codeHashes) this.items.push({ id: ++this.seq, userId, codeHash, createdAt: at, usedAt: null, revokedAt: null });
+      return n;
+    });
+  }
+  async consume(userId: string, codeHash: string, at: string) {
+    return this.lock.run(async () => {
+      const c = this.items.find((x) => x.userId === userId && x.codeHash === codeHash && !x.usedAt && !x.revokedAt);
+      if (!c) return false;
+      c.usedAt = at;
+      return true;
+    });
+  }
+  async status(userId: string): Promise<RecoveryCodeStatus> {
+    const current = this.items.filter((c) => c.userId === userId && !c.revokedAt);
+    if (!current.length) return { remaining: 0, total: 0, createdAt: null };
+    const createdAt = current.map((c) => c.createdAt).sort(cmp).at(-1)!;
+    const set = current.filter((c) => c.createdAt === createdAt);
+    return { remaining: set.filter((c) => !c.usedAt).length, total: set.length, createdAt };
+  }
+  async revokeAllForUser(userId: string, at: string) { return this.lock.run(() => this.revokeLive(userId, at)); }
+  private async revokeLive(userId: string, at: string) {
+    let n = 0;
+    for (const c of this.items) if (c.userId === userId && !c.revokedAt) { c.revokedAt = at; if (!c.usedAt) n++; }
+    return n;
+  }
 }
 
 export class MemoryApiTokens implements ApiTokenRepository {
@@ -370,5 +415,6 @@ export function memoryRepositories(now: () => Date = () => new Date()): Reposito
     aiUsage: new MemoryAiUsage(),
     webhooks: new MemoryWebhooks(),
     ops: new MemoryOps(),
+    recoveryCodes: new MemoryRecoveryCodes(),
   };
 }

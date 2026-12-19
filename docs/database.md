@@ -132,3 +132,10 @@ erDiagram
 | `ops_flags` | The emergency stop: `active`, `reason`, who changed it and when (one row, key `emergency_stop`) |
 | `job_runs` | One row per scheduled job and time slot; `UNIQUE (job, slot)` makes each run happen once; status, start/finish, detail |
 | `ai_runs` (extended) | Status may also be `stopped` (call refused during an emergency stop) |
+
+## Account security (migration 005)
+Additive only: one new table. No existing table, column or row changes.
+
+| Table | Purpose |
+|---|---|
+| `recovery_codes` | Single-use two-step recovery codes: `user_id`, a keyed HMAC-SHA256 `code_hash` (never the code), `created_at`, `used_at`, `revoked_at`. `UNIQUE (user_id, code_hash)`. Rows are marked used or revoked, never deleted by the app. Not included in backups. |
